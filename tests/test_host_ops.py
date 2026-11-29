@@ -28,23 +28,6 @@ backup = _load("ng_backup", "deploy/host/newbiegrader-backup.py")
 
 
 class AlertWatchdog(unittest.TestCase):
-    def test_primary_probe_is_anonymous_and_alerts_in_the_application_route(self):
-        url = 'http://100.91.14.10:9187/health'
-        from unittest.mock import MagicMock
-        context = MagicMock()
-        context.__enter__.return_value = SimpleNamespace(status=200,
-            read=lambda size: b'{"ok":true,"count":100}', geturl=lambda: url)
-        with patch.object(alert.urllib.request, 'urlopen', return_value=context) as open_url:
-            alert._primary_probe(url)
-        request = open_url.call_args.args[0]
-        self.assertIsNone(request.get_header('Cookie'))
-        self.assertIsNone(request.get_header('Authorization'))
-        self.assertEqual(alert._check_scope('primary backend'), 'newbiegrader')
-        for invalid in ('http://example.invalid:9187/health', 'http://127.0.0.1:9187/health',
-                        'http://100.91.14.10:9187/api/auth/me'):
-            with self.subTest(url=invalid), self.assertRaises(ValueError):
-                alert._primary_probe(invalid)
-
     def test_public_check_uses_https_without_cookies_or_credentials(self):
         response = SimpleNamespace(status=200, read=lambda size: b'{"user":null}',
             geturl=lambda: 'https://public.example.invalid/api/auth/me')

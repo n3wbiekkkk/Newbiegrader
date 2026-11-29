@@ -92,13 +92,11 @@ records retain their original scope.
   `Newbiegrader website` while online and goes invisible when those checks fail.
   Discord/network outages can delay or obscure status; it is an indicator rather
   than independent off-host monitoring. Alert routing stays in private configuration.
-- **Watchdog:** the homeserver retains the sole scheduled Discord watchdog and
-  presence process. It checks its local services and the public HTTPS path, plus
-  the primary's anonymous health over a private tailnet listener. A primary
-  outage therefore alerts in the Newbiegrader route even while failover keeps
-  public health green. Existing bot credentials and separate personal-service
-  routing are preserved; validation used check-only mode. Monitoring itself is
-  not redundant if the homeserver is unavailable.
+- **Watchdog:** `newbie` runs as the sole primary host with the scheduled
+  Discord watchdog and presence process. It checks its local services and the
+  public HTTPS path; the retired primary watchdog probe and peer metric push
+  have been removed. Existing bot credentials and separate personal-service
+  routing are preserved; validation used check-only mode.
 
 See [deployment](HOST_DEPLOYMENT.md), [private transport](HOST_CLOUDFLARE_SETUP.md),
 [file storage](BACKEND_PROBLEM_FILES.md) and [backup/recovery](HOST_BACKUP_RESTORE.md).

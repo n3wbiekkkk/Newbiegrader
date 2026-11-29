@@ -18,7 +18,6 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
-import ipaddress
 import os
 import re
 import shutil
@@ -304,24 +303,6 @@ def _extra_health_checks(raw: str) -> list[dict]:
                  "detail": "private service health integration unavailable"}]
 
 
-def _primary_probe(url: str) -> None:
-    """An optional root-configured tailnet probe detects masked primary outages."""
-    parts = urllib.parse.urlsplit(url)
-    address = ipaddress.ip_address(parts.hostname or '')
-    if parts.scheme != 'http' or address not in ipaddress.ip_network('100.64.0.0/10') or parts.port != 9187 \
-            or parts.path != '/health' or parts.query or parts.fragment or parts.username or parts.password:
-        raise ValueError('invalid primary health destination')
-    request = urllib.request.Request(url, headers={'Accept': 'application/json',
-        'User-Agent': 'Newbiegrader-primary-watchdog/1', 'Cache-Control': 'no-cache'})
-    with urllib.request.urlopen(request, timeout=5) as response:
-        raw = response.read(2049)
-        if response.status != 200 or response.geturl() != url or len(raw) > 2048:
-            raise ValueError('primary health unavailable')
-        value = json.loads(raw)
-    if value.get('ok') is not True or type(value.get('count')) is not int or value['count'] <= 0:
-        raise ValueError('primary not ready')
-
-
 def collect_checks() -> list[dict]:
     """Every check returns {name, ok, detail}. No check may raise."""
     checks: list[dict] = []
@@ -405,13 +386,6 @@ def collect_checks() -> list[dict]:
         except Exception as exc:
             add("public HTTPS", False, type(exc).__name__ + ": public transport unavailable")
 
-    primary = os.environ.get("NEWBIEGRADER_PRIMARY_HEALTH_URL", "")
-    if primary:
-        try:
-            _primary_probe(primary)
-            add("primary backend", True, "primary API ready")
-        except Exception:
-            add("primary backend", False, "primary API unavailable; verify backup operation")
     checks.extend(_extra_health_checks(os.environ.get("NEWBIEGRADER_EXTRA_HEALTH_URLS", "")))
     return checks
 
@@ -419,8 +393,6 @@ def collect_checks() -> list[dict]:
 # Only application-owned checks go to the learner community. Other services
 # and unknown future host checks stay in the private homeserver destination.
 CHECK_MESSAGES = {
-    "primary backend": ("เครื่องหลัก Newbiegrader", "เว็บไซต์อาจกำลังใช้ homeserver สำรอง",
-                        "ตรวจไฟ เครือข่าย API และ tunnel ของเครื่องหลัก"),
     "api health": ("ระบบเว็บ", "เว็บอาจใช้งานไม่ได้หรือรายการโจทย์ไม่ครบ", "ตรวจ API และรายการโจทย์"),
     "api role and queue": ("การตั้งค่าตรวจคำตอบ", "ระบบรับงานอาจทำงานไม่ถูกต้อง", "ตรวจ role และคิวฐานข้อมูลของ API"),
     "judge worker": ("ตัวตรวจคำตอบ", "คำตอบที่ส่งมาอาจรอคิวนานขึ้น", "ตรวจ worker ที่หยุดทำงาน"),

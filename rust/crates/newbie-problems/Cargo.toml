@@ -1,0 +1,19 @@
+[package]
+name = "newbie-problems"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+newbie-core = { path = "../newbie-core" }
+newbie-db = { path = "../newbie-db" }
+newbie-grader = { path = "../newbie-grader" }
+anyhow.workspace = true
+hex.workspace = true
+libc.workspace = true
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true

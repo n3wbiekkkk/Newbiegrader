@@ -41,3 +41,5 @@ AGENTS.md
 # Local code analysis and tool settings
 graphify-out/
 .claude/settings.json
+/rust/target/
+/rust/target-linux/

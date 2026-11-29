@@ -1,0 +1,28 @@
+[package]
+name = "newbie-worker"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "newbie_worker"
+path = "src/lib.rs"
+
+[[bin]]
+name = "newbie-worker"
+path = "src/main.rs"
+
+[dependencies]
+newbie-core = { path = "../newbie-core" }
+newbie-db = { path = "../newbie-db" }
+newbie-grader = { path = "../newbie-grader" }
+newbie-policy = { path = "../newbie-policy" }
+newbie-problems = { path = "../newbie-problems" }
+anyhow.workspace = true
+chrono.workspace = true
+clap.workspace = true
+libc.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+uuid.workspace = true

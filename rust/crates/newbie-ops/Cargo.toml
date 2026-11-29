@@ -1,0 +1,38 @@
+[package]
+name = "newbie-ops"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "newbie_ops"
+path = "src/lib.rs"
+
+[[bin]]
+name = "newbie-alert"
+path = "src/bin/newbie-alert.rs"
+
+[[bin]]
+name = "newbie-fleet-snapshot"
+path = "src/bin/newbie-fleet-snapshot.rs"
+
+[[bin]]
+name = "newbie-discord-presence"
+path = "src/bin/newbie-discord-presence.rs"
+
+[dependencies]
+newbie-core = { path = "../newbie-core" }
+newbie-db = { path = "../newbie-db" }
+anyhow.workspace = true
+chrono.workspace = true
+clap.workspace = true
+futures-util.workspace = true
+libc.workspace = true
+regex.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+tokio-tungstenite.workspace = true
+url.workspace = true
