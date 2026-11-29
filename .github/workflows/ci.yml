@@ -33,6 +33,7 @@ jobs:
       image: ${{ steps.select.outputs.image }}
       security: ${{ steps.select.outputs.security }}
       sql: ${{ steps.select.outputs.sql }}
+      rust: ${{ steps.select.outputs.rust }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -183,9 +184,41 @@ jobs:
           docker run --rm --network none newbiegrader-ci python -m pip list --format freeze > "$RUNNER_TEMP/image-packages.txt"
           pip-audit --disable-pip --no-deps -r "$RUNNER_TEMP/image-packages.txt"
 
+  rust-tests:
+    needs: changes
+    if: ${{ needs.changes.outputs.rust == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Cache Cargo dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            rust/target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('rust/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
+      - name: Verify Rust toolchain
+        run: rustc --version && cargo --version
+
+      - name: Test Rust workspace
+        run: cargo test --manifest-path rust/Cargo.toml --workspace
+
+      - name: Build Rust release binaries
+        run: cargo build --manifest-path rust/Cargo.toml --workspace --release
+
   validate:
     name: validate
-    needs: [changes, static-checks, python-tests, frontend-tests, image-checks]
+    needs: [changes, static-checks, python-tests, frontend-tests, image-checks, rust-tests]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -198,7 +231,7 @@ jobs:
       - name: Check grouped results
         env:
           CI_RESULTS: ${{ toJSON(needs) }}
-          CI_EXPECTED_JOBS: static-checks,python-tests,frontend-tests,image-checks
+          CI_EXPECTED_JOBS: static-checks,python-tests,frontend-tests,image-checks,rust-tests
           CI_PRIMARY_JOB: changes
         run: python3 tools/check_ci_results.py
 

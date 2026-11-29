@@ -55,9 +55,15 @@ pub struct FinishQuery {
 }
 
 fn set_session_cookie_header(resp: &mut Response, state: &AppState, session: &SessionData) {
-    let encoded = encode_session_cookie(&state.session_secret, session);
-    resp.headers_mut().append(
-        SET_COOKIE,
+    let cookie_val = if session.is_empty() {
+        build_delete_cookie(
+            SESSION_COOKIE_NAME,
+            "/",
+            state.cookie_secure,
+            state.cookie_samesite,
+        )
+    } else {
+        let encoded = encode_session_cookie(&state.session_secret, session);
         build_set_cookie(
             SESSION_COOKIE_NAME,
             encoded,
@@ -65,8 +71,9 @@ fn set_session_cookie_header(resp: &mut Response, state: &AppState, session: &Se
             "/",
             state.cookie_secure,
             state.cookie_samesite,
-        ),
-    );
+        )
+    };
+    resp.headers_mut().append(SET_COOKIE, cookie_val);
 }
 
 fn set_remember_cookie_header(

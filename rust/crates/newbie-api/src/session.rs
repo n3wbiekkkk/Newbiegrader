@@ -57,6 +57,17 @@ pub struct EmailChallenge {
     pub issued_at: i64,
 }
 
+impl SessionData {
+    pub fn is_empty(&self) -> bool {
+        self.auth_session.is_none()
+            && self.oauth_state.is_none()
+            && self.oauth_next.is_none()
+            && self.oauth_remember.is_none()
+            && self.oauth_browser_hash.is_none()
+            && self.email_challenge.is_none()
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct VerifiedUser {
     pub email: String,
@@ -542,9 +553,15 @@ pub async fn verified_identity_mw(
         );
     }
     if dirty && !resp.headers().contains_key(SET_COOKIE) {
-        let encoded = encode_session_cookie(&state.session_secret, &session);
-        resp.headers_mut().append(
-            SET_COOKIE,
+        let cookie_val = if session.is_empty() {
+            build_delete_cookie(
+                SESSION_COOKIE_NAME,
+                "/",
+                state.cookie_secure,
+                state.cookie_samesite,
+            )
+        } else {
+            let encoded = encode_session_cookie(&state.session_secret, &session);
             build_set_cookie(
                 SESSION_COOKIE_NAME,
                 encoded,
@@ -552,8 +569,9 @@ pub async fn verified_identity_mw(
                 "/",
                 state.cookie_secure,
                 state.cookie_samesite,
-            ),
-        );
+            )
+        };
+        resp.headers_mut().append(SET_COOKIE, cookie_val);
     }
     resp
 }

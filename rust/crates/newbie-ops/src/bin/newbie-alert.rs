@@ -1,7 +1,8 @@
 use clap::Parser;
 use newbie_db::{DatabaseClient, DatabaseRole, SupabaseClient};
 use newbie_ops::{
-    check_message, check_scope, compute_route_transitions, load_env_file, worker_units_from_env,
+    check_message, check_scope, compute_route_transitions, format_webhook_delivery, load_env_file,
+    parse_alert_webhook_config, resolve_route_url, worker_units_from_env, AlertWebhookConfig,
     CheckResult,
 };
 use serde_json::{json, Value};
@@ -9,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 const API_BASE: &str = "http://127.0.0.1:8000";
 const EXPECTED_PROBLEMS: i64 = 100;
@@ -63,8 +64,13 @@ fn journal_hits(minutes: u32) -> usize {
         .filter(|l| {
             l.contains("Traceback")
                 || l.contains("FATAL:")
-                || l.contains("worker unavailable:")
-                || l.contains("email verification provider")
+                || l.contains("worker unavailable")
+                || l.contains("judge database unavailable")
+                || l.contains("queue claim failed")
+                || l.contains("PRIVILEGE_DROP_FAILED")
+                || l.contains("SandboxUnavailable")
+                || l.contains("email verification provider unavailable")
+                || l.contains("email verification provider rate limited")
         })
         .count()
 }
@@ -332,31 +338,139 @@ async fn collect_checks() -> Vec<CheckResult> {
         }
     }
 
+    // 11. Optional extra health URLs (homeserver scope)
+    let extra_raw = std::env::var("NEWBIEGRADER_EXTRA_HEALTH_URLS").unwrap_or_default();
+    let extra_trimmed = extra_raw.trim();
+    if !extra_trimmed.is_empty() {
+        let entries: Vec<(String, String)> = if extra_trimmed.starts_with('[') {
+            serde_json::from_str::<Vec<Value>>(extra_trimmed)
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|item| {
+                    let name = item.get("name")?.as_str()?.trim().to_string();
+                    let url = item.get("url")?.as_str()?.trim().to_string();
+                    if name.is_empty() || url.is_empty() {
+                        None
+                    } else {
+                        Some((name, url))
+                    }
+                })
+                .collect()
+        } else {
+            extra_trimmed
+                .split(|c: char| c == ',' || c.is_whitespace())
+                .filter(|s| !s.is_empty())
+                .filter_map(|token| {
+                    let (name, url) = token.split_once('=')?;
+                    let name = name.trim();
+                    let url = url.trim();
+                    if name.is_empty() || url.is_empty() {
+                        None
+                    } else {
+                        Some((name.to_string(), url.to_string()))
+                    }
+                })
+                .collect()
+        };
+        if entries.is_empty() {
+            checks.push(CheckResult {
+                name: "optional health configuration".into(),
+                ok: false,
+                detail: "invalid NEWBIEGRADER_EXTRA_HEALTH_URLS".into(),
+            });
+        } else {
+            for (name, url) in entries {
+                match http.get(&url).send().await {
+                    Ok(r) if r.status().is_success() => checks.push(CheckResult {
+                        name,
+                        ok: true,
+                        detail: format!("HTTP {}", r.status().as_u16()),
+                    }),
+                    Ok(r) => checks.push(CheckResult {
+                        name,
+                        ok: false,
+                        detail: format!("HTTP {}", r.status().as_u16()),
+                    }),
+                    Err(_) => checks.push(CheckResult {
+                        name,
+                        ok: false,
+                        detail: "request failed".into(),
+                    }),
+                }
+            }
+        }
+    }
+
     checks
 }
 
-fn format_alert_message(host_label: &str, failing: &[CheckResult]) -> String {
+struct BuiltAlert {
+    plain_text: String,
+    title: String,
+    description: String,
+    color: u32,
+    footer: String,
+}
+
+fn build_alert(host_label: &str, failing: &[CheckResult]) -> BuiltAlert {
     let now_bkk = chrono::Utc::now() + chrono::Duration::hours(7);
-    let stamp = now_bkk.format("%d/%m/%Y %H:%M:%S (เวลาไทย)");
+    let stamp = now_bkk.format("%d/%m/%Y %H:%M:%S (เวลาไทย)").to_string();
     if failing.is_empty() {
-        return format!(
-            "🟢 **Newbiegrader · ระบบกลับมาปกติ**\n🖥️ **เครื่อง:** {}\n\n✅ ทุกบริการหลักพร้อมใช้งาน\n\n🕒 {}",
-            host_label, stamp
+        let title = "🟢 Newbiegrader · ระบบกลับมาปกติ".to_string();
+        let description = format!(
+            "🖥️ **เครื่อง:** {}\n\n✅ ทุกบริการหลักพร้อมใช้งาน",
+            host_label
         );
+        let plain_text = format!(
+            "🟢 **Newbiegrader · ระบบกลับมาปกติ**\n{}\n\n🕒 {}",
+            description, stamp
+        );
+        return BuiltAlert {
+            plain_text,
+            title,
+            description,
+            color: 0x2ECC71,
+            footer: format!("🕒 {}", stamp),
+        };
     }
-    let mut lines = vec![
-        format!("🔴 **Newbiegrader · พบปัญหา {} รายการ**", failing.len()),
-        format!("🖥️ **เครื่อง:** {}\n", host_label),
-    ];
+    let title = format!("🔴 Newbiegrader · พบปัญหา {} รายการ", failing.len());
+    let mut desc_lines = vec![format!("🖥️ **เครื่อง:** {}\n", host_label)];
     for c in failing.iter().take(6) {
-        let (title, impact, action) = check_message(&c.name);
-        lines.push(format!(
+        let (item_title, impact, action) = check_message(&c.name);
+        desc_lines.push(format!(
             "❌ **{}**\nผลกระทบ: {}\nแนะนำ: {}\n",
-            title, impact, action
+            item_title, impact, action
         ));
     }
-    lines.push(format!("🕒 {}", stamp));
-    lines.join("\n")
+    let description = desc_lines.join("\n").trim_end().to_string();
+    let plain_text = format!(
+        "🔴 **Newbiegrader · พบปัญหา {} รายการ**\n{}\n\n🕒 {}",
+        failing.len(),
+        description,
+        stamp
+    );
+    BuiltAlert {
+        plain_text,
+        title,
+        description,
+        color: 0xE74C3C,
+        footer: format!("🕒 {}", stamp),
+    }
+}
+
+fn save_state_secure(path: &Path, state: &Value) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let tmp = path.with_extension("tmp");
+    let body = serde_json::to_string(state).unwrap_or_else(|_| "{}".into());
+    fs::write(&tmp, body).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
+    }
+    fs::rename(&tmp, path).map_err(|e| e.to_string())
 }
 
 #[tokio::main]
@@ -372,8 +486,31 @@ async fn main() {
         std::process::exit(if any_failed { 1 } else { 0 });
     }
 
+    let webhook_cfg: Option<AlertWebhookConfig> = if cli.dry_run {
+        None
+    } else {
+        match fs::read_to_string(&cli.webhook_file).and_then(|raw| {
+            parse_alert_webhook_config(&raw)
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))
+        }) {
+            Ok(cfg) => Some(cfg),
+            Err(e) => {
+                eprintln!("alert webhook configuration unavailable: {}", e);
+                std::process::exit(1);
+            }
+        }
+    };
+
     let host_label = if !cli.label.is_empty() {
         cli.label.clone()
+    } else if let Some(ref cfg) = webhook_cfg {
+        if !cfg.label.is_empty() {
+            cfg.label.clone()
+        } else {
+            fs::read_to_string("/etc/hostname")
+                .map(|s| s.trim().to_string())
+                .unwrap_or_else(|_| "newbie".into())
+        }
     } else {
         fs::read_to_string("/etc/hostname")
             .map(|s| s.trim().to_string())
@@ -390,7 +527,13 @@ async fn main() {
         .cloned()
         .unwrap_or_default();
 
-    let mut payloads = Vec::new();
+    let mut delivery_failed = false;
+    let http = reqwest::Client::builder()
+        .use_rustls_tls()
+        .timeout(Duration::from_secs(20))
+        .build()
+        .unwrap();
+
     for route in ["newbiegrader", "homeserver"] {
         let route_checks: Vec<CheckResult> = checks
             .iter()
@@ -407,60 +550,134 @@ async fn main() {
                     .collect()
             })
             .unwrap_or_default();
-        let (now_broken, newly, recovered) = compute_route_transitions(&route_checks, &prev_broken);
-        if !newly.is_empty() || (!recovered.is_empty() && now_broken.is_empty()) {
-            let failing: Vec<CheckResult> = route_checks.into_iter().filter(|c| !c.ok).collect();
-            let text = format_alert_message(&host_label, &failing);
-            payloads.push((route.to_string(), failing.len(), text));
+        let (now_broken, _, _) = compute_route_transitions(&route_checks, &prev_broken);
+        let changed = now_broken != prev_broken;
+        if !changed {
+            let mut prev_sorted: Vec<String> = prev_broken.into_iter().collect();
+            prev_sorted.sort();
+            routes_map.insert(
+                route.into(),
+                json!({
+                    "broken": prev_sorted,
+                    "notified": false,
+                }),
+            );
+            continue;
         }
-        routes_map.insert(
-            route.into(),
-            json!({
-                "broken": now_broken.into_iter().collect::<Vec<_>>(),
-                "notified": false,
-            }),
+
+        let failing: Vec<CheckResult> = route_checks.into_iter().filter(|c| !c.ok).collect();
+        let built = build_alert(&host_label, &failing);
+        if cli.dry_run {
+            println!(
+                "{}",
+                json!({"route": route, "failing": failing.len(), "text": built.plain_text})
+            );
+            continue;
+        }
+
+        let cfg = webhook_cfg.as_ref().expect("loaded webhook config");
+        let Some(url) = resolve_route_url(cfg, route) else {
+            eprintln!("alert delivery failed ({}): destination missing", route);
+            delivery_failed = true;
+            let mut prev_sorted: Vec<String> = prev_broken.into_iter().collect();
+            prev_sorted.sort();
+            routes_map.insert(
+                route.into(),
+                json!({
+                    "broken": prev_sorted,
+                    "notified": false,
+                }),
+            );
+            continue;
+        };
+
+        let (body, auth) = format_webhook_delivery(
+            url,
+            &cfg.token,
+            &cfg.to,
+            &built.title,
+            &built.description,
+            built.color,
+            &built.footer,
+            &built.plain_text,
         );
-    }
-
-    if cli.dry_run {
-        for (route, cnt, text) in payloads {
-            println!("{}", json!({"route": route, "failing": cnt, "text": text}));
+        let mut req = http
+            .post(url)
+            .header("User-Agent", "newbiegrader-alert/1")
+            .json(&body);
+        if let Some(auth_val) = auth {
+            req = req.header("Authorization", auth_val);
         }
-        return;
-    }
-
-    if !payloads.is_empty() && cli.webhook_file.is_file() {
-        if let Ok(raw_cfg) = fs::read_to_string(&cli.webhook_file) {
-            if let Ok(cfg) = serde_json::from_str::<Value>(&raw_cfg) {
-                let http = reqwest::Client::builder()
-                    .use_rustls_tls()
-                    .timeout(Duration::from_secs(10))
-                    .build()
-                    .unwrap();
-                for (route, cnt, text) in payloads {
-                    if let Some(url) = cfg
-                        .get("routes")
-                        .and_then(|r| r.get(&route))
-                        .and_then(|v| v.as_str())
-                        .or_else(|| cfg.get(&route).and_then(|v| v.as_str()))
-                    {
-                        if let Ok(resp) = http.post(url).json(&json!({"content": text})).send().await {
-                            if resp.status().is_success() {
-                                println!("alert sent ({}, {} failing check(s))", route, cnt);
-                            }
-                        }
-                    }
-                }
+        match req.send().await {
+            Ok(resp) if resp.status().is_success() => {
+                println!(
+                    "alert sent ({}, {} failing check(s))",
+                    route,
+                    failing.len()
+                );
+                let mut now_sorted: Vec<String> = now_broken.into_iter().collect();
+                now_sorted.sort();
+                routes_map.insert(
+                    route.into(),
+                    json!({
+                        "broken": now_sorted,
+                        "notified": true,
+                    }),
+                );
+            }
+            Ok(resp) => {
+                eprintln!(
+                    "alert delivery failed ({}): HTTP {}",
+                    route,
+                    resp.status().as_u16()
+                );
+                delivery_failed = true;
+                let mut prev_sorted: Vec<String> = prev_broken.into_iter().collect();
+                prev_sorted.sort();
+                routes_map.insert(
+                    route.into(),
+                    json!({
+                        "broken": prev_sorted,
+                        "notified": false,
+                    }),
+                );
+            }
+            Err(_) => {
+                eprintln!("alert delivery failed ({}): request error", route);
+                delivery_failed = true;
+                let mut prev_sorted: Vec<String> = prev_broken.into_iter().collect();
+                prev_sorted.sort();
+                routes_map.insert(
+                    route.into(),
+                    json!({
+                        "broken": prev_sorted,
+                        "notified": false,
+                    }),
+                );
             }
         }
     }
 
-    let _ = fs::write(
-        &cli.state_file,
-        serde_json::to_string(&json!({"routes": routes_map})).unwrap_or_default(),
-    );
-    let _ = SystemTime::now().duration_since(UNIX_EPOCH);
-    if any_failed {
+    if cli.dry_run {
+        std::process::exit(if any_failed { 1 } else { 0 });
+    }
+
+    let mut all_broken: Vec<String> = routes_map
+        .values()
+        .filter_map(|v| v.get("broken").and_then(|b| b.as_array()))
+        .flat_map(|arr| arr.iter().filter_map(|x| x.as_str().map(String::from)))
+        .collect();
+    all_broken.sort();
+    all_broken.dedup();
+    let final_state = json!({
+        "routes": routes_map,
+        "broken": all_broken,
+    });
+    if let Err(e) = save_state_secure(&cli.state_file, &final_state) {
+        eprintln!("failed to save alert state: {}", e);
+        std::process::exit(1);
+    }
+    if any_failed || delivery_failed {
         std::process::exit(1);
     }
 }

@@ -31,6 +31,7 @@ REQUIRED_COMMANDS = (
     "python tools/run_critical_tests.py",
     "psql -X -v ON_ERROR_STOP=1 -f supabase/schema.sql",
     "python3 tests/queue_concurrency.py",
+    "cargo test --manifest-path rust/Cargo.toml --workspace",
 )
 
 
@@ -65,6 +66,12 @@ class ChangedPaths(unittest.TestCase):
     def test_frontend_change_runs_frontend_and_python_checks(self):
         groups = self.select(["static/app.js", "tests/test_job_polling.js"])
         self.assertEqual(groups, ["static", "python", "frontend", "image"])
+
+    def test_rust_change_runs_static_and_rust_checks(self):
+        self.assertEqual(
+            self.select(["rust/crates/newbie-api/src/main.rs"]),
+            ["static", "rust"],
+        )
 
     def test_critical_only_supports_trigger_security_checks(self):
         paths = [
@@ -187,7 +194,7 @@ class WorkflowContract(unittest.TestCase):
 
     def test_required_check_names_and_aggregate_are_preserved(self):
         for name in ("changes", "static-checks", "python-tests", "frontend-tests",
-                     "image-checks", "validate", "critical-security", "queue-sql", "ci"):
+                     "image-checks", "rust-tests", "validate", "critical-security", "queue-sql", "ci"):
             with self.subTest(job=name):
                 self.assertIn(name, self.jobs)
 
@@ -197,6 +204,7 @@ class WorkflowContract(unittest.TestCase):
             "python-tests": "needs.changes.outputs.python == 'true'",
             "frontend-tests": "needs.changes.outputs.frontend == 'true'",
             "image-checks": "needs.changes.outputs.image == 'true'",
+            "rust-tests": "needs.changes.outputs.rust == 'true'",
         }
         for job, expression in expectations.items():
             with self.subTest(job=job):

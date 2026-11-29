@@ -92,11 +92,13 @@ records retain their original scope.
   `Newbiegrader website` while online and goes invisible when those checks fail.
   Discord/network outages can delay or obscure status; it is an indicator rather
   than independent off-host monitoring. Alert routing stays in private configuration.
-- **Watchdog:** `newbie` runs as the sole primary host with the scheduled
-  Discord watchdog and presence process. It checks its local services and the
-  public HTTPS path; the retired primary watchdog probe and peer metric push
-  have been removed. Existing bot credentials and separate personal-service
-  routing are preserved; validation used check-only mode.
+- **Watchdog:** `newbie` runs as the sole primary host with the Rust backend
+  (`newbie-api`, two workers `worker@1` and `worker@2`, `newbie-alert` and
+  `newbie-discord-presence` under `/opt/newbiegrader/rust-current/`, deployed via
+  `deploy/host/deploy-rust.sh`). The retired primary watchdog probe and peer metric
+  push have been removed, while `/opt/newbiegrader/current` (Python release) is
+  retained as a rollback fallback. Existing bot credentials and separate
+  personal-service routing are preserved; validation used check-only mode.
 
 See [deployment](HOST_DEPLOYMENT.md), [private transport](HOST_CLOUDFLARE_SETUP.md),
 [file storage](BACKEND_PROBLEM_FILES.md) and [backup/recovery](HOST_BACKUP_RESTORE.md).

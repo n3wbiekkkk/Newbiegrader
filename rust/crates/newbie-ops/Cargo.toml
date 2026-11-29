@@ -21,7 +21,6 @@ name = "newbie-discord-presence"
 path = "src/bin/newbie-discord-presence.rs"
 
 [dependencies]
-newbie-core = { path = "../newbie-core" }
 newbie-db = { path = "../newbie-db" }
 anyhow.workspace = true
 chrono.workspace = true

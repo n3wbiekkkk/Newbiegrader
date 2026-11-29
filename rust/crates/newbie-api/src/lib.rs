@@ -273,6 +273,7 @@ mod tests {
 
         // Cross-origin POST refused by CSRF
         let r4 = app
+            .clone()
             .oneshot(
                 Request::post("/api/auth/logout")
                     .header("origin", "https://evil.example")
@@ -282,5 +283,33 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(r4.status(), axum::http::StatusCode::FORBIDDEN);
+
+        // Same-origin POST logout deletes both ng_session and ng_remember
+        let r5 = app
+            .oneshot(
+                Request::post("/api/auth/logout")
+                    .header("origin", "http://127.0.0.1:8000")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r5.status(), axum::http::StatusCode::OK);
+        let cookies: Vec<String> = r5
+            .headers()
+            .get_all(axum::http::header::SET_COOKIE)
+            .iter()
+            .filter_map(|v| v.to_str().ok().map(String::from))
+            .collect();
+        assert!(
+            cookies.iter().any(|c| c.starts_with("ng_session=") && c.to_ascii_lowercase().contains("max-age=0")),
+            "expected deleted ng_session in {:?}",
+            cookies
+        );
+        assert!(
+            cookies.iter().any(|c| c.starts_with("ng_remember=") && c.to_ascii_lowercase().contains("max-age=0")),
+            "expected deleted ng_remember in {:?}",
+            cookies
+        );
     }
 }

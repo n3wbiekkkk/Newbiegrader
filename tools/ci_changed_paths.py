@@ -10,7 +10,7 @@ import json
 from pathlib import Path
 import sys
 
-ALL_GROUPS = ("static", "python", "frontend", "image", "security", "sql")
+ALL_GROUPS = ("static", "python", "frontend", "image", "security", "sql", "rust")
 
 SQL_ROOT_FILES = frozenset({
     "account_deletion.py",
@@ -106,6 +106,10 @@ RULES = {
         "tests/session_*.py",
         "tests/queue_*.py",
         "deploy/host/reconcile_account_restore.py",
+    ),
+    "rust": (
+        "rust/*",
+        "deploy/host/deploy-rust.sh",
     ),
 }
 
