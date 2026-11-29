@@ -24,11 +24,9 @@ REQUIRED_COMMANDS = (
     "node --test tests/test_*.js",
     "python3 tools/validate_problem.py",
     "python3 -m unittest discover -s tests -p test_problem_authoring.py -v",
-    "python3 tools/plagiarism.py",
-    "python3 tools/check_test_environment.py",
     "python3 -m unittest discover -s tests -v",
     "docker build -t newbiegrader-ci .",
-    "python tools/run_critical_tests.py",
+    "newbie-grader --verify-network-filter",
     "psql -X -v ON_ERROR_STOP=1 -f supabase/schema.sql",
     "python3 tests/queue_concurrency.py",
     "cargo test --manifest-path rust/Cargo.toml --workspace",
@@ -68,14 +66,13 @@ class ChangedPaths(unittest.TestCase):
         self.assertEqual(groups, ["static", "python", "frontend", "image"])
 
     def test_rust_change_runs_static_and_rust_checks(self):
-        self.assertEqual(
-            self.select(["rust/crates/newbie-api/src/main.rs"]),
-            ["static", "rust"],
-        )
+        groups = self.select(["rust/crates/newbie-api/src/main.rs"])
+        for g in ("static", "image", "security", "sql", "rust"):
+            self.assertIn(g, groups)
 
     def test_critical_only_supports_trigger_security_checks(self):
         paths = [
-            "tests/fake_supabase.py",
+            "rust/crates/newbie-grader/src/sandbox.rs",
             "tools/import_problems_supabase.py",
             "tools/publish_problem_files.py",
             "tools/statement_build.py",
@@ -89,7 +86,7 @@ class ChangedPaths(unittest.TestCase):
         self.assertIn("python", self.select(["Dockerfile"]))
 
     def test_database_related_python_change_runs_sql_checks(self):
-        groups = self.select(["server.py"])
+        groups = self.select(["account_deletion.py"])
         self.assertIn("python", groups)
         self.assertIn("security", groups)
         self.assertIn("image", groups)
@@ -170,12 +167,8 @@ class WorkflowContract(unittest.TestCase):
         self.assertIn("permissions:\n  contents: read", self.text)
 
     def test_container_images_are_pinned_by_digest(self):
-        self.assertRegex(self.text, r"python:3\.13-slim@sha256:[0-9a-f]{64}")
         self.assertRegex(self.text, r"postgres:17@sha256:[0-9a-f]{64}")
         self.assertNotIn("image: postgres:17\n", self.text)
-
-    def test_container_job_uses_the_container_python(self):
-        self.assertNotIn("uses: actions/setup-python", "\n".join(self.jobs["critical-security"]))
 
     def test_every_job_has_a_timeout(self):
         for name, block in self.jobs.items():

@@ -82,7 +82,7 @@ jobs:
           python-version: "3.13"
 
       - name: Byte-compile Python sources
-        run: python3 -m compileall -q grader.py server.py submission_disclosure.py account_deletion.py judge_lifecycle.py problem_catalog.py judge_runner.py judge_execution.py worker.py worker_fleet.py problem_store.py backend_problem_files.py container_entrypoint.py job_sandbox.py job_resources.py email_auth.py database_client.py tools deploy/host
+        run: python3 -m compileall -q grader.py job_sandbox.py judge_runner.py problem_store.py backend_problem_files.py account_deletion.py email_auth.py tools deploy/host
 
       - name: Syntax check frontend
         run: node --check static/app.js
@@ -128,13 +128,7 @@ jobs:
       - name: Test problem authoring tools with synthetic packages
         run: python3 -m unittest discover -s tests -p test_problem_authoring.py -v
 
-      - name: Plagiarism self-test
-        run: python3 tools/plagiarism.py
-
-      - name: Check test interpreter and synthetic runner
-        run: python3 tools/check_test_environment.py
-
-      - name: API end-to-end tests
+      - name: Python tests
         run: python3 -m unittest discover -s tests -v
 
   frontend-tests:
@@ -162,27 +156,11 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Set up Python 3.13
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.13"
-          cache: pip
-          cache-dependency-path: |
-            requirements.txt
-            deploy/host/requirements.lock
-
-      - name: Install dependencies and audit tool
-        run: |
-          pip install -r requirements.txt
-          pip install pip-audit==2.10.1
-
-      - name: Verify packaged backend and plagiarism checker (no production data)
+      - name: Verify packaged Rust backend (no production data)
         run: |
           docker build -t newbiegrader-ci .
-          docker run --rm --network none -e GRADER_RUNNER_CHILD=1 -e SESSION_SECRET=synthetic-image-check newbiegrader-ci python -c 'import server'
-          docker run --rm --network none newbiegrader-ci python tools/plagiarism.py
-          docker run --rm --network none newbiegrader-ci python -m pip list --format freeze > "$RUNNER_TEMP/image-packages.txt"
-          pip-audit --disable-pip --no-deps -r "$RUNNER_TEMP/image-packages.txt"
+          docker run --rm --network none newbiegrader-ci newbie-grader --verify-network-filter
+          docker run --rm --network none newbiegrader-ci newbie-api --help
 
   rust-tests:
     needs: changes
@@ -239,31 +217,71 @@ jobs:
     needs: changes
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    # Root is required to exercise the real setgroups/setgid/setuid boundary.
-    # Default container capabilities suffice; no privileged mode or cap_add.
-    container: python:3.13-slim@sha256:e48f59cdba69a3cbd9ed2cf0f348d90d45a8d350d98134cf1070bc106ee9ed90 # pinned 2026-11-21
-    env:
-      GRADER_RUNNER_CHILD: "1"
-      SESSION_SECRET: "synthetic-critical-ci-secret"
-      GRADER_REQUIRE_NETNS: "0"
-      GRADER_ALLOW_UNISOLATED_JUDGE: "1"
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Install synthetic-test toolchain
+      - name: Cache Cargo dependencies
         if: ${{ needs.changes.outputs.security == 'true' }}
-        run: apt-get update && apt-get install -y --no-install-recommends gcc g++
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            rust/target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('rust/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
 
-      - name: Install test dependencies
+      - name: Test Rust sandbox & build grader binary
         if: ${{ needs.changes.outputs.security == 'true' }}
-        run: pip install -r requirements.txt httpx
+        run: |
+          cargo test --manifest-path rust/Cargo.toml --workspace
+          cargo build --manifest-path rust/Cargo.toml --release --bin newbie-grader
 
-      - name: Run critical canaries (any skip fails)
+      - name: Verify Linux root sandbox isolation
         if: ${{ needs.changes.outputs.security == 'true' }}
-        run: python tools/run_critical_tests.py
+        run: |
+          sudo ./rust/target/release/newbie-grader --verify-network-filter
+          sudo python3 - <<'PY'
+          import json, os, shutil, subprocess, tempfile
+
+          tmp = tempfile.mkdtemp(prefix="ci-sandbox-")
+          id_dir = os.path.join(tmp, "ids")
+          os.makedirs(id_dir, mode=0o700)
+          os.chmod(tmp, 0o755)
+          prob = {
+              "pid": "ci_add", "no": 1, "title": "CI Add", "difficulty": "easy", "level": 1,
+              "time_limit": 0.5, "memory_limit": 32, "checker": "token", "tolerance": 1e-6,
+              "description": "add", "samples": ["1"],
+              "tests": [{"name": "1", "input": "2 3\n", "expected": "5\n"}],
+          }
+          cases = [
+              (".py", "a,b=map(int,input().split());print(a+b)\n", "AC"),
+              (".py", "print(0)\n", "WA"),
+              (".py", "while True: pass\n", "TLE"),
+              (".py", "raise RuntimeError('x')\n", "RE"),
+              (".cpp", "#include <iostream>\nint main(){long long a,b;std::cin>>a>>b;std::cout<<(a+b)<<\"\\n\";}\n", "AC"),
+              (".cpp", "int main(){ oops }\n", "CE"),
+          ]
+          env = dict(os.environ, GRADER_RUNNER_CHILD="1", GRADER_ROLE="combined", GRADER_QUEUE_MODE="local",
+                     GRADER_ALLOW_UNISOLATED_JUDGE="0", GRADER_REQUIRE_NETNS="1",
+                     GRADER_SANDBOX_IDENTITY_DIR=id_dir, HOME=tmp, TMPDIR=tmp)
+          try:
+              for ext, src, exp in cases:
+                  req = {"kind": "submission", "payload": {"problem_data": prob, "ext": ext, "source": src, "reveal": "practice", "memory_cap_mb": 256, "judge_jobs": 1}}
+                  p = subprocess.run(["./rust/target/release/newbie-grader", "--job"], input=json.dumps(req), capture_output=True, text=True, env=env, timeout=30)
+                  assert p.returncode == 0, p.stderr
+                  out = json.loads(p.stdout)
+                  got = out["verdict"] if exp == "CE" else out["results"][0]["verdict"]
+                  assert got == exp, f"{ext}: got {got}, expected {exp}: {out}"
+              print("PASS: Linux root sandbox verified (AC/WA/TLE/RE/CE)")
+          finally:
+              shutil.rmtree(tmp, ignore_errors=True)
+          PY
 
   queue-sql:
     needs: changes
