@@ -1,11 +1,10 @@
 # Load handling and rollout
 
-Current production uses ten isolated PC workers and two homeserver workers,
-sharing the durable queue with up to 50 waiting jobs. The homeserver serves the
-API; the PC also hosts private monitoring. The architecture and allocations are
-in [the architecture](PRODUCTION_ARCHITECTURE.md), [fleet guide](WORKER_FLEET.md)
-and [host runbook](HOST_DEPLOYMENT.md). Older benchmarks below retain their scope
-and do not establish sustained throughput for the current fleet.
+The documented production architecture and allocations are in
+[the architecture](PRODUCTION_ARCHITECTURE.md), [fleet guide](WORKER_FLEET.md)
+and [host runbook](HOST_DEPLOYMENT.md). Confirm live roles and ready capacity
+before measuring or changing operations. Older benchmarks below retain their
+scope and do not establish sustained throughput for the current fleet.
 The frontend stays static and FastAPI remains the API. Judge work now runs in supervised subprocesses; compilation, submissions, playground runs, and rejudges share host execution slots. Tests within a submission run serially. Output streams are bounded during collection, and timeout/cancellation waits for process cleanup before returning a slot.
 
 ## Queue modes and roles
@@ -49,18 +48,10 @@ The Docker entrypoint selects the command from `GRADER_ROLE` and uses `PORT` for
 
 Defaults derive from cgroup CPU/RAM limits. The scheduler reserves interpreter/API memory and budgets each active job for its supervisor plus the larger compiler/test address-space ceiling, including the enabled languages’ memory multipliers and virtual headroom. It caps requested worker count to both CPU and memory capacity. `GRADER_JUDGE_JOBS` no longer enables concurrent tests: effective test parallelism is one. Large worker/memory overrides cannot override the host safety calculation. Inspect `/api/version` for effective values.
 
-The configured production fleet has ten one-CPU / one-GiB units on the PC
-and two on the homeserver, with aggregate ten-CPU / ten-GiB and two-CPU /
-two-GiB slices. Each unit still runs one job with serial tests, a private
-128 MiB / 4096-inode tmpfs, and a per-job ceiling of 640 MiB / 64 tasks /
-one CPU with no swap. The homeserver API has a separate one-CPU / 320 MiB budget.
-Declared memory remains capped at 128 MiB with existing language allowances;
-overall judging timeout is 240 seconds.
-
-There are twelve configured execution slots and 50 waiting places. Each ordinary
-account has at most one queued/running job. Ready capacity is observed from
-fresh host snapshots, not inferred from API-local settings. PC Desktop Mode
-stops its ten consumers, leaving the homeserver's two. See the
+For the documented allocations and per-job limits, see the
+[production architecture](PRODUCTION_ARCHITECTURE.md). Each ordinary account
+has at most one queued/running job. Observe ready capacity from fresh host
+snapshots, not API-local settings or configured totals; see the
 [fleet observation contract](WORKER_FLEET.md). Queue capacity is a backlog bound,
 not a measured simultaneous-user capacity.
 
@@ -175,5 +166,12 @@ timestamps when available and label polling estimates otherwise. Verify duration
 was reached and all actors remained viable. Use host/container telemetry for CPU
 throttling, peak RSS and OOM events. Match resource budgets and document differences
 in hardware, database latency, network path and isolation before extrapolating.
+
+For disposable tests, `--failure-events /private/new-file.jsonl` optionally writes
+up to 1,000 sanitized failure events and a dropped-count summary to a new file
+with mode 0600. The timestamp records when the client observed the result, not
+the time of the failing test. Events contain bounded identifiers and verdict
+counts, not credentials, source, private test I/O or raw responses. Keep this
+artifact private and correlate it with separately collected worker telemetry.
 
 The committed CI workflow includes normal Python/Node checks plus a disposable PostgreSQL job that applies the migration twice and exercises real SQL admission, quotas, leases, fencing, priority, and completion behavior. Running CI remotely and Linux deployment validation remain separate from local checks.

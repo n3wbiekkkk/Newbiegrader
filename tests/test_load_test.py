@@ -3,6 +3,7 @@ import json
 import contextlib
 import http.server
 import io
+import os
 import sys
 import threading
 import tempfile
@@ -351,6 +352,91 @@ class LoadHarnessTests(unittest.TestCase):
         self.assertEqual(submission["code"], source)
         self.assertNotIn("private reference source", json.dumps(report))
         self.assertEqual(report["languages"]["cpp"]["correct"], 1)
+
+    def test_failure_event_artifact_is_bounded_private_and_allowlisted(self):
+        class Client:
+            timeout = 2
+            def __init__(self, *_):
+                pass
+            def request(self, kind, path, **kwargs):
+                if kind == "auth":
+                    return load_test.Response(200, {}, 0)
+                if kind == "submit":
+                    return load_test.Response(202, {"job_id": "2fe2b6d3-7ee0-4f13-a675-6a61304dd6c3"}, 0)
+                return load_test.Response(200, {"status": "done", "result": {
+                    "verdict": "REJECTED", "counts": {"AC": 18, "TLE": 1, "PRIVATE_INPUT": 7},
+                    "detail": "PRIVATE_INPUT CANARY_PASSWORD"}}, 0)
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "events.jsonl"
+            events = load_test.FailureEvents(path)
+            args = self.duration_args(duration=None, bursts=1, burst_interval=0.01,
+                                      failure_events=events)
+            with patch.object(load_test, "Client", Client):
+                report = load_test.run_load(args, [{"email": "canary@example.invalid",
+                                                    "password": "CANARY_PASSWORD"}], "PRIVATE_SOURCE")
+            for _ in range(1001):
+                events.record({"error": "request_timeout", "job_id": "SECRET_JOB_ID",
+                               "verdict": "SECRET_VERDICT"}, actor=0, sequence=1, scenario=None)
+            events.close()
+            lines = [json.loads(line) for line in path.read_text().splitlines()]
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(report["outcome_errors"], {"unexpected_verdict": 1})
+            self.assertEqual(lines[0]["job_id"], "2fe2b6d3-7ee0-4f13-a675-6a61304dd6c3")
+            self.assertEqual(lines[0]["verdict"], "REJECTED")
+            self.assertEqual(lines[0]["case_counts"], {"AC": 18, "TLE": 1})
+            self.assertEqual(lines[0]["actor"], 0)
+            self.assertIn("at_utc", lines[0])
+            self.assertEqual(lines[-1], {"summary": {"written": 1000, "dropped": 2}})
+            serialized = json.dumps(lines)
+            for secret in ("PRIVATE_INPUT", "PRIVATE_SOURCE", "CANARY_PASSWORD",
+                           "canary@example.invalid", "SECRET_JOB_ID", "SECRET_VERDICT"):
+                self.assertNotIn(secret, serialized)
+            with self.assertRaises(FileExistsError):
+                load_test.FailureEvents(path)
+
+    def test_cli_failure_event_opt_in_creates_new_file_before_network(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / "events.jsonl"
+            source = root / "source.py"
+            source.write_text("pass")
+            accounts = json.dumps([{"email": "test@example.invalid", "password": "password123"}])
+            def fake_run(args, *_):
+                args.failure_events.record({"kind": "submission", "error": "unexpected_verdict",
+                    "verdict": "REJECTED", "expected_verdict": "AC", "language": "cpp"},
+                    actor=0, sequence=1, scenario=2)
+                return {"attempts": 1, "outcome_errors": {"unexpected_verdict": 1}}
+            flags = ["--execute", "--test-installation", "--users", "1", "--source", str(source),
+                     "--failure-events", str(path)]
+            with patch.dict(os.environ, {"NG_LOAD_ACCOUNTS": accounts}), \
+                 patch.object(load_test, "run_load", side_effect=fake_run), \
+                 contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(load_test.main(flags), 1)
+            contents = path.read_text()
+            self.assertEqual(json.loads(contents.splitlines()[0])["scenario"], 2)
+            with patch.dict(os.environ, {"NG_LOAD_ACCOUNTS": accounts}), \
+                 patch.object(load_test, "run_load") as run, \
+                 contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                load_test.main(flags)
+            run.assert_not_called()
+            self.assertEqual(path.read_text(), contents)
+
+    def test_failure_events_opt_in_does_not_write_without_explicit_flag(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "events.jsonl"
+            args = self.duration_args(duration=None, bursts=1, burst_interval=0.01)
+            class Client:
+                timeout = 2
+                def __init__(self, *_):
+                    pass
+                def request(self, kind, path, **kwargs):
+                    if kind == "auth":
+                        return load_test.Response(200, {}, 0)
+                    return load_test.Response(429, {}, 0, "http_429")
+            with patch.object(load_test, "Client", Client):
+                load_test.run_load(args, [{"email": "synthetic"}], "pass")
+            self.assertFalse(path.exists())
 
     def test_duration_deadline_during_browsing_starts_no_new_job(self):
         calls = []

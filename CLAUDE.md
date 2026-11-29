@@ -47,3 +47,13 @@ SQL tests (`tests/*_sql.sql`, `queue_concurrency.py`, `auth_concurrency.py`) run
 - Secrets come from host env, never files in the image; `.env` is gitignored.
 - When adding a Python module that the server imports, also add it to the `COPY` line in `Dockerfile` and the `compileall` step in CI (which also compiles `tools` and `deploy/host`).
 - Production dependencies are pinned and audited with `pip-audit`.
+
+## Agent skills
+
+### Issue tracker
+
+Issues and specs live in GitHub Issues for `n3wbiekkkk/Newbiegrader`. See `docs/agents/issue-tracker.md`.
+
+### Domain docs
+
+Single-context: root `GLOSSARY.md` and `docs/adr/`, created when needed. See `docs/agents/domain.md`.

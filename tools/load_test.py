@@ -24,6 +24,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -132,6 +133,68 @@ class Metrics:
                     "http_status_counts": dict(self.responses), "request_errors": dict(self.errors)}
 
 
+class FailureEvents:
+    """Bounded, opt-in test evidence; never serialize raw server or workload data."""
+    MAX_EVENTS = 1000
+    VERDICTS = frozenset(("AC", "OK", "REJECTED", "WA", "TLE", "MLE", "OLE", "RE", "CE"))
+    ERRORS = frozenset(("unexpected_verdict", "playground_execution_error", "terminal_job_error",
+                        "invalid_job_result", "invalid_job_status", "missing_job_id", "job_timeout",
+                        "unexpected_submit_status", "request_timeout", "connection_error",
+                        "invalid_json", "invalid_json_object", "response_too_large", "browse_failed",
+                        "authentication_failed")) | frozenset(f"http_{n}" for n in range(400, 600))
+
+    def __init__(self, path: Path):
+        # Exclusive creation avoids overwriting existing data and following symlinks.
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        self.file = os.fdopen(fd, "w", encoding="utf-8")
+        self.lock = threading.Lock()
+        self.written = 0
+        self.dropped = 0
+
+    def record(self, outcome: dict, *, actor: int, sequence: int, scenario: int | None):
+        if not outcome.get("error"):
+            return
+        job_id = None
+        try:
+            candidate = outcome.get("job_id")
+            if isinstance(candidate, str):
+                job_id = str(uuid.UUID(candidate))
+        except (ValueError, AttributeError):
+            pass
+        error = outcome.get("error")
+        verdict = outcome.get("verdict")
+        expected = outcome.get("expected_verdict")
+        language = outcome.get("language")
+        kind = outcome.get("kind")
+        event = {"at_utc": dt.datetime.now(dt.timezone.utc).isoformat(),
+                 "monotonic_s": time.monotonic(), "actor": actor, "sequence": sequence,
+                 "scenario": scenario, "job_id": job_id,
+                 "kind": kind if kind in ("submission", "playground", "browse", "auth") else None,
+                 "language": language if language in ("python", "c", "cpp") else None,
+                 "error": error if error in self.ERRORS else "other_error",
+                 "verdict": verdict if verdict in self.VERDICTS else None,
+                 "expected_verdict": expected if expected in self.VERDICTS else None}
+        case_counts = outcome.get("case_counts")
+        if isinstance(case_counts, dict):
+            event["case_counts"] = {key: value for key, value in case_counts.items()
+                                    if key in self.VERDICTS and type(value) is int and 0 <= value <= 1000000}
+        with self.lock:
+            if self.written >= self.MAX_EVENTS:
+                self.dropped += 1
+                return
+            self.file.write(json.dumps(event, separators=(",", ":")) + "\n")
+            self.file.flush()
+            self.written += 1
+
+    def close(self):
+        with self.lock:
+            try:
+                self.file.write(json.dumps({"summary": {"written": self.written, "dropped": self.dropped}}) + "\n")
+                self.file.flush()
+            finally:
+                self.file.close()
+
+
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     # Never forward session cookies/passwords to a redirect target, including
     # a remote origin reached through an initially local target.
@@ -231,6 +294,7 @@ def run_attempt(client: Client, args, source: str, playground: bool, *, workload
             outcome["error"], outcome["fatal"] = "missing_job_id", True
         else:
             outcome["admitted"] = True
+            outcome["job_id"] = jid
             first_running = None
             delay = args.poll_interval
             while time.monotonic() < deadline:
@@ -253,6 +317,10 @@ def run_attempt(client: Client, args, source: str, playground: bool, *, workload
                     outcome["completed"] = status == "done"
                     outcome["verdict"] = str((result or {}).get("verdict", "unknown")) if isinstance(result, dict) else "unknown"
                     outcome["correct"] = outcome["completed"] and outcome["verdict"] == expected
+                    if not outcome["correct"] and isinstance(result, dict):
+                        counts = result.get("counts")
+                        if isinstance(counts, dict):
+                            outcome["case_counts"] = counts
                     outcome["error"] = ("terminal_job_error" if status == "error" else
                                         "unexpected_verdict" if not outcome["correct"] else "")
                     outcome.update(job_durations(job, first_running_s=first_running, elapsed_s=elapsed))
@@ -308,11 +376,15 @@ def load_workload(path: Path) -> list[dict]:
 def run_load(args, accounts: list[dict], source: str) -> dict:
     metrics = Metrics()
     clients = [Client(args.target, args.request_timeout, metrics) for _ in accounts]
-    for client, account in zip(clients, accounts):
+    failure_events = getattr(args, "failure_events", None)
+    for actor, (client, account) in enumerate(zip(clients, accounts)):
         # Disposable verified accounts are seeded in the test database by its
         # operator. Registration now starts OTP delivery and cannot log in here.
         response = client.request("auth", "/api/auth/password", body={**account, "name": "Load test"})
         if response.error or response.status != 200:
+            if failure_events:
+                failure_events.record({"kind": "auth", "error": response.error or "authentication_failed"},
+                                      actor=actor, sequence=0, scenario=None)
             return {"setup_error": response.error or "authentication_failed", **metrics.report()}
     stop = threading.Event()
     outcomes, actor_errors = [], Counter()
@@ -331,7 +403,8 @@ def run_load(args, accounts: list[dict], source: str) -> dict:
 
     def attempt(index, sequence):
         client = clients[index]
-        item = random.choices(workloads, weights=[row["weight"] for row in workloads])[0] if workloads else None
+        scenario = random.choices(range(len(workloads)), weights=[row["weight"] for row in workloads])[0] if workloads else None
+        item = workloads[scenario] if scenario is not None else None
         problem = item["problem"] if item else args.problem
         if getattr(args, "browse", False):
             for kind, path in (("catalog", "/api/problems"),
@@ -342,6 +415,9 @@ def run_load(args, accounts: list[dict], source: str) -> dict:
                 if response.error or response.status != 200:
                     with outcome_lock:
                         actor_errors["browse_failed"] += 1
+                    if failure_events:
+                        failure_events.record({"kind": "browse", "error": "browse_failed"},
+                                              actor=index, sequence=sequence, scenario=scenario)
                     return True
         if deadline is not None and time.monotonic() >= deadline:
             return False
@@ -349,6 +425,8 @@ def run_load(args, accounts: list[dict], source: str) -> dict:
             bool(args.playground_every and sequence % args.playground_every == 0), workload=item)
         with outcome_lock:
             outcomes.append(outcome)
+        if failure_events:
+            failure_events.record(outcome, actor=index, sequence=sequence, scenario=scenario)
         return outcome["fatal"]
 
     probes = [threading.Thread(target=health_probe, daemon=True) for _ in range(args.health_clients)]
@@ -475,6 +553,7 @@ def main(argv=None):
     parser.add_argument("--source", type=Path, default=ROOT / "examples" / "thai_time_ref.py")
     parser.add_argument("--playground-every", type=bounded_int(100000), help="replace every Nth attempt with /api/run")
     parser.add_argument("--stdin", default="6 AM\n", help="playground input")
+    parser.add_argument("--failure-events", type=Path, help="write bounded sanitized test failure JSONL to a new private file")
     args = parser.parse_args(argv)
     if not args.execute or not args.test_installation:
         parser.error("requires --execute --test-installation; confirm a disposable database before running")
@@ -498,7 +577,16 @@ def main(argv=None):
         parser.error("source file cannot be read")
     except (ValueError, UnicodeError) as exc:
         parser.error(str(exc))
-    report = run_load(args, accounts, source)
+    events_path = args.failure_events
+    try:
+        args.failure_events = FailureEvents(events_path) if events_path else None
+    except OSError:
+        parser.error("failure event file cannot be created exclusively")
+    try:
+        report = run_load(args, accounts, source)
+    finally:
+        if args.failure_events:
+            args.failure_events.close()
     print(json.dumps(report, indent=2, sort_keys=True))
     return 1 if (report.get("setup_error") or report.get("outcome_errors")
                  or report.get("request_errors") or report.get("actor_errors")
