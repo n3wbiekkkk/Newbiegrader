@@ -78,6 +78,13 @@ export async function onRequest(context) {
       return new Response("staging access required", { status: 403, headers: { "cache-control": "no-store" } });
     }
   }
+  // No SMTP provider on the fresh host. Fail closed for old clients and direct requests.
+  if (stagingMode === "0" && /^\/api\/auth\/(password|email\/(request|verify))\/?$/.test(url.pathname)) {
+    return new Response(JSON.stringify({detail: "ขณะนี้ใช้ Google เพื่อเข้าสู่ระบบเท่านั้น"}), {
+      status: 503,
+      headers: {"content-type": "application/json; charset=utf-8", "cache-control": "no-store"}
+    });
+  }
   let backend;
   let service = null;
   try {
