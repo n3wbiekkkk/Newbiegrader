@@ -48,13 +48,71 @@ fn validate_supabase_auth_url(url: &str, key: &str) -> Result<String, EmailAuthE
     Ok(url.trim_end_matches('/').to_string())
 }
 
-fn no_redirect_client(timeout_s: u64) -> Result<Client, EmailAuthError> {
-    Client::builder()
+/// The API may use a separate, TLS-only loopback Auth gateway. The root
+/// cert is trusted for only this client and never modifies machine-wide trust.
+fn auth_target(
+    default_url: &str,
+    key: &str,
+    override_url: Option<&str>,
+    private_ca_file: Option<&str>,
+) -> Result<(String, bool), EmailAuthError> {
+    match (override_url, private_ca_file) {
+        (None, None) => Ok((validate_supabase_auth_url(default_url, key)?, false)),
+        (Some(url), Some(path)) if !path.is_empty() => {
+            let base = validate_supabase_auth_url(url, key)?;
+            let parsed = url::Url::parse(&base).map_err(|_| EmailAuthError::Unavailable)?;
+            if parsed.host_str() != Some("127.0.0.1") || parsed.port().is_none() {
+                return Err(EmailAuthError::Unavailable);
+            }
+            Ok((base, true))
+        }
+        _ => Err(EmailAuthError::Unavailable),
+    }
+}
+
+fn auth_http_client(
+    default_url: &str,
+    key: &str,
+    timeout_s: u64,
+) -> Result<(String, Client), EmailAuthError> {
+    let configured = std::env::var("NEWBIEGRADER_AUTH_TLS_URL").ok();
+    let private_ca = std::env::var("NEWBIEGRADER_AUTH_CA_FILE").ok();
+    let (base, loopback) = auth_target(
+        default_url,
+        key,
+        configured.as_deref(),
+        private_ca.as_deref(),
+    )?;
+    let mut builder = Client::builder()
         .redirect(Policy::none())
         .use_rustls_tls()
-        .timeout(Duration::from_secs(timeout_s))
-        .build()
-        .map_err(|_| EmailAuthError::Unavailable)
+        .timeout(Duration::from_secs(timeout_s));
+    if loopback {
+        let mut pem = Vec::new();
+        let path = private_ca.ok_or(EmailAuthError::Unavailable)?;
+        let mut file = std::fs::File::open(path).map_err(|_| EmailAuthError::Unavailable)?;
+        if !file
+            .metadata()
+            .map_err(|_| EmailAuthError::Unavailable)?
+            .is_file()
+        {
+            return Err(EmailAuthError::Unavailable);
+        }
+        std::io::Read::read_to_end(&mut std::io::Read::take(&mut file, 16_385), &mut pem)
+            .map_err(|_| EmailAuthError::Unavailable)?;
+        if pem.len() > 16_384 {
+            return Err(EmailAuthError::Unavailable);
+        }
+        let ca = reqwest::Certificate::from_pem(&pem).map_err(|_| EmailAuthError::Unavailable)?;
+        builder = builder
+            .no_proxy()
+            .tls_built_in_root_certs(false)
+            .add_root_certificate(ca);
+    }
+    Ok((
+        base,
+        builder.build().map_err(|_| EmailAuthError::Unavailable)?,
+    ))
 }
 
 async fn post_auth(
@@ -64,8 +122,7 @@ async fn post_auth(
     body: Value,
     verify: bool,
 ) -> Result<Value, EmailAuthError> {
-    let base = validate_supabase_auth_url(url, key)?;
-    let client = no_redirect_client(15)?;
+    let (base, client) = auth_http_client(url, key, 15)?;
     let resp = client
         .post(format!("{}/auth/v1/{}", base, path))
         .header("apikey", key)
@@ -83,7 +140,10 @@ async fn post_auth(
         .and_then(|s| s.parse::<u64>().ok())
         .unwrap_or(60)
         .clamp(1, 3600);
-    let bytes = resp.bytes().await.map_err(|_| EmailAuthError::Unavailable)?;
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|_| EmailAuthError::Unavailable)?;
     if status == 429 {
         return Err(EmailAuthError::RateLimited {
             retry_after: retry_hdr,
@@ -95,8 +155,7 @@ async fn post_auth(
     if !(200..300).contains(&status) || bytes.len() > 131_072 {
         return Err(EmailAuthError::Unavailable);
     }
-    let parsed: Value =
-        serde_json::from_slice(&bytes).map_err(|_| EmailAuthError::Unavailable)?;
+    let parsed: Value = serde_json::from_slice(&bytes).map_err(|_| EmailAuthError::Unavailable)?;
     if !parsed.is_object() {
         return Err(EmailAuthError::Unavailable);
     }
@@ -155,8 +214,7 @@ pub async fn verify_code(
 
 pub async fn delete_identity(url: &str, key: &str, subject: &str) -> Result<(), EmailAuthError> {
     let parsed_uuid = Uuid::parse_str(subject).map_err(|_| EmailAuthError::Unavailable)?;
-    let base = validate_supabase_auth_url(url, key)?;
-    let client = no_redirect_client(15)?;
+    let (base, client) = auth_http_client(url, key, 15)?;
     let resp = client
         .delete(format!("{}/auth/v1/admin/users/{}", base, parsed_uuid))
         .header("apikey", key)
@@ -176,7 +234,6 @@ pub async fn find_identity(
     key: &str,
     email: &str,
 ) -> Result<Option<String>, EmailAuthError> {
-    let base = validate_supabase_auth_url(url, key)?;
     let target = normalize_email(email)?;
     let deadline = Instant::now() + Duration::from_secs(20);
     for page in 1..=100 {
@@ -184,7 +241,7 @@ pub async fn find_identity(
             return Err(EmailAuthError::Unavailable);
         };
         let timeout_s = rem.as_secs().clamp(1, 5);
-        let client = no_redirect_client(timeout_s)?;
+        let (base, client) = auth_http_client(url, key, timeout_s)?;
         let resp = client
             .get(format!(
                 "{}/auth/v1/admin/users?page={}&per_page=100",
@@ -198,7 +255,10 @@ pub async fn find_identity(
         if !resp.status().is_success() {
             return Err(EmailAuthError::Unavailable);
         }
-        let bytes = resp.bytes().await.map_err(|_| EmailAuthError::Unavailable)?;
+        let bytes = resp
+            .bytes()
+            .await
+            .map_err(|_| EmailAuthError::Unavailable)?;
         if bytes.len() > 2 * 1024 * 1024 {
             return Err(EmailAuthError::Unavailable);
         }
@@ -228,4 +288,52 @@ pub async fn find_identity(
         }
     }
     Err(EmailAuthError::Unavailable)
+}
+
+#[cfg(test)]
+mod transport_tests {
+    use super::auth_target;
+
+    #[test]
+    fn requires_https_and_preserves_valid_managed_default() {
+        assert_eq!(
+            auth_target("https://example.invalid/", "secret", None, None).unwrap(),
+            ("https://example.invalid".into(), false)
+        );
+        assert!(auth_target("http://example.invalid", "secret", None, None).is_err());
+    }
+
+    #[test]
+    fn local_override_is_fail_closed_and_requires_a_ca_and_an_explicit_tls_port() {
+        for url in [
+            "http://127.0.0.1:18255",
+            "https://example.invalid:18255",
+            "https://127.0.0.1",
+            "https://127.0.0.1:18255/path",
+            "https://127.0.0.1:18255/?redirect=x",
+            "https://name@127.0.0.1:18255",
+        ] {
+            assert!(auth_target(
+                "https://example.invalid",
+                "secret",
+                Some(url),
+                Some("/local-ca")
+            )
+            .is_err());
+        }
+        let local = "https://127.0.0.1:18255";
+        assert!(auth_target("https://example.invalid", "secret", Some(local), None).is_err());
+        assert!(auth_target("https://example.invalid", "secret", None, Some("/local-ca")).is_err());
+        assert!(auth_target("http://127.0.0.1:18251", "", Some(local), Some("/local-ca")).is_err());
+        assert_eq!(
+            auth_target(
+                "http://127.0.0.1:18251",
+                "secret",
+                Some(local),
+                Some("/local-ca")
+            )
+            .unwrap(),
+            (local.into(), true)
+        );
+    }
 }

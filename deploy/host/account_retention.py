@@ -2,6 +2,7 @@
 """Trusted host maintenance; dry-run by default. Never exports credentials."""
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -22,7 +23,9 @@ def maintain(client, settings, *, execute=False):
     finished = failed = 0
     for row in rows:
         try:
-            deletion = AccountDeletion(client, settings['SUPABASE_URL'], settings['SUPABASE_KEY'])
+            auth_url = os.environ.get('NEWBIEGRADER_AUTH_TLS_URL', settings['SUPABASE_URL'])
+            auth_key = os.environ.get('SUPABASE_AUTH_KEY', settings['SUPABASE_KEY'])
+            deletion = AccountDeletion(client, auth_url, auth_key)
             deletion.resume(row['email'], row.get('auth_subject'))
             finished += 1
         except Exception:

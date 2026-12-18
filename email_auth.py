@@ -4,12 +4,14 @@ Only the verified subject is returned. Provider access/refresh tokens and error
 bodies must never enter application cookies, responses, or logs.
 """
 import json
+import os
+import ssl
 import re
 import time
 import uuid
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPSHandler, HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 
 class Unavailable(Exception):
@@ -44,6 +46,20 @@ class _NoRedirect(HTTPRedirectHandler):
         return None
 
 
+def _auth_opener(url):
+    path = os.environ.get('NEWBIEGRADER_AUTH_CA_FILE')
+    if path is None:
+        return build_opener(_NoRedirect())
+    parts = urlsplit(url)
+    if not path or parts.scheme != 'https' or parts.hostname != '127.0.0.1' or not parts.port:
+        raise Unavailable()
+    try:
+        ctx = ssl.create_default_context(cafile=path)
+        return build_opener(_NoRedirect(), ProxyHandler({}), HTTPSHandler(context=ctx))
+    except (OSError, ValueError):
+        raise Unavailable() from None
+
+
 def _post(url, key, path, body, *, verify=False):
     parsed = urlsplit(url)
     if not key or parsed.scheme != "https" or not parsed.hostname or parsed.username \
@@ -53,7 +69,7 @@ def _post(url, key, path, body, *, verify=False):
                       data=json.dumps(body).encode(), method="POST",
                       headers={"apikey": key, "Content-Type": "application/json"})
     try:
-        with build_opener(_NoRedirect()).open(request, timeout=15) as response:
+        with _auth_opener(url).open(request, timeout=15) as response:
             raw = response.read(131073)
             if len(raw) > 131072:
                 raise Unavailable()
@@ -103,7 +119,7 @@ def delete_identity(url, key, subject):
             raise ValueError()
         req = Request(url.rstrip("/") + "/auth/v1/admin/users/" + subject,
             method="DELETE", headers={"apikey": key, "Authorization": "Bearer " + key})
-        with build_opener(_NoRedirect()).open(req, timeout=15) as response:
+        with _auth_opener(url).open(req, timeout=15) as response:
             response.read(131073)
     except HTTPError as exc:
         exc.close()
@@ -128,7 +144,7 @@ def find_identity(url, key, email):
                 raise Unavailable()
             req = Request(url.rstrip("/") + f"/auth/v1/admin/users?page={page}&per_page=100",
                 headers={"apikey": key, "Authorization": "Bearer " + key})
-            with build_opener(_NoRedirect()).open(req, timeout=min(5, remaining)) as response:
+            with _auth_opener(url).open(req, timeout=min(5, remaining)) as response:
                 raw = response.read(2 * 1024 * 1024 + 1)
             if len(raw) > 2 * 1024 * 1024:
                 raise Unavailable()

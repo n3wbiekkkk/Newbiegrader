@@ -200,15 +200,3 @@ test('shareable edge keys retain query and origin and use new policy namespace',
   assert.equal(urls[0].searchParams.get('__ng_policy'), '2');
   assert.equal(urls[0].searchParams.get('__ng_origin'), 'https://grader.n.onjrnm.vip');
 });
-
-test('Google-only production rejects email and password before the backend', async () => {
-  const h = harness();
-  for (const path of ['/api/auth/password','/api/auth/email/request','/api/auth/email/verify']) {
-    const r = await h.run(new Request('https://frontend.invalid' + path, {method:'POST'}));
-    assert.equal(r.status,503); assert.equal(r.headers.get('cache-control'),'no-store');
-    assert.match((await r.json()).detail,/Google/);
-  }
-  assert.equal(h.calls.length,0);
-  await h.run(new Request('https://frontend.invalid/api/auth/login'));
-  assert.equal(h.calls.length,1);
-});

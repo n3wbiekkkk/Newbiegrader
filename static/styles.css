@@ -2286,8 +2286,3 @@ main { padding-top: 44px; }
   #editor { min-height: 340px; padding: 16px 16px 16px calc(var(--gutter-w) + 10px); }
   .editor-gutter { padding: 16px 6px 16px 8px; }
 }
-
-/* This deployment uses Google sign-in and does not offer unverified fallback accounts. */
-html[data-login-provider="google"] #auth-tabs,
-html[data-login-provider="google"] #auth-fields > :not(#google-btn):not(.google-remember):not(#auth-err),
-html[data-login-provider="google"] #settings-password { display: none !important; }

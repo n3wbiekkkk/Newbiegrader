@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="th" data-login-provider="google">
+<html lang="th">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -18,7 +18,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Anuphan:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600;700&display=swap">
-<link rel="stylesheet" href="/styles.css?v=56">
+<link rel="stylesheet" href="/styles.css?v=55">
 </head>
 <body>
 <a class="skip-link" href="#main">ข้ามไปเนื้อหา</a>
@@ -391,13 +391,13 @@
   <!-- LOGIN -->
   <section id="view-login" class="view">
     <div class="auth-layout">
-    <div class="auth-intro"><a class="backlink" href="#/"><svg class="ic" aria-hidden="true"><use href="#i-back"/></svg> กลับหน้าหลัก</a><h2 id="auth-heading">เข้าสู่ระบบ</h2><p id="auth-description" class="dim">เข้าสู่ระบบเพื่อเปิดโจทย์ ส่งคำตอบ<br>และดูประวัติการฝึกของคุณ</p><p id="auth-note" class="auth-note">ใช้ Google เพื่อสร้างบัญชีใหม่หรือเข้าสู่ระบบ ขณะนี้ยังไม่เปิดให้สมัครหรือเข้าสู่ระบบด้วยอีเมลและรหัสผ่าน</p></div>
+    <div class="auth-intro"><a class="backlink" href="#/"><svg class="ic" aria-hidden="true"><use href="#i-back"/></svg> กลับหน้าหลัก</a><h2 id="auth-heading">เข้าสู่ระบบ</h2><p id="auth-description" class="dim">เข้าสู่ระบบเพื่อเปิดโจทย์ ส่งคำตอบ<br>และดูประวัติการฝึกของคุณ</p><p id="auth-note" class="auth-note">ใช้บัญชีอีเมลหรือ Google ของคุณ</p></div>
     <div class="card auth-card">
       <div id="auth-tabs" class="tabbar" role="tablist" aria-label="เลือกการเข้าสู่ระบบหรือสมัครสมาชิก">
         <button class="tab-btn active" id="auth-tab-login" data-authtab="login" type="button" role="tab" aria-selected="true" aria-controls="auth-fields">เข้าสู่ระบบ</button>
         <button class="tab-btn" id="auth-tab-register" data-authtab="register" type="button" role="tab" aria-selected="false" aria-controls="auth-fields" tabindex="-1">สมัครสมาชิก</button>
       </div>
-      <div id="auth-fields" role="group" aria-labelledby="auth-heading">
+      <div id="auth-fields" role="tabpanel" aria-labelledby="auth-tab-login">
       <div id="auth-err" class="status bad hidden" role="status" aria-live="polite"></div>
       <div class="settings-row" id="row-name" style="display:none">
         <label for="auth-name">ชื่อที่แสดง</label>
@@ -416,7 +416,7 @@
         <label for="auth-pass">รหัสผ่าน (8 ตัวอักษรขึ้นไป)</label>
         <input id="auth-pass" type="password" autocomplete="current-password">
       </div>
-      <div class="settings-row google-remember">
+      <div class="settings-row">
         <label class="check-row" for="auth-remember"><input id="auth-remember" type="checkbox"> จดจำการเข้าสู่ระบบนานขึ้น (สูงสุด 1 ปี)</label>
       </div>
       <div class="settings-row hidden" id="auth-bot-row">
@@ -843,6 +843,6 @@
 
 <script src="/config.js?v=6"></script>
 <script src="/turnstile.js?v=1"></script>
-<script src="/app.js?v=89"></script>
+<script src="/app.js?v=88"></script>
 </body>
 </html>

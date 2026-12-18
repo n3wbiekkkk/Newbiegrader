@@ -317,6 +317,11 @@ impl AppState {
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_string();
+        // A password session created before an account was promoted must
+        // not become an administrator session, including remembered logins.
+        if provider == "password" && (db_admin || self.admin_emails.contains(&norm_email(&email))) {
+            return Ok(None);
+        }
         Ok(Some(VerifiedUser {
             email,
             name,

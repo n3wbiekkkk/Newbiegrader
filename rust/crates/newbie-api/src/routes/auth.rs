@@ -621,6 +621,10 @@ pub async fn auth_email_verify(
     let Ok(email) = normalize_email(raw_email) else {
         return api_err(StatusCode::BAD_REQUEST, "bad email").into_response();
     };
+    if state.is_admin_email(&email, auth.user.as_ref()).await {
+        return api_err(StatusCode::FORBIDDEN, "this email is reserved; use Google")
+            .into_response();
+    }
     let Some(ref ch) = auth.session.email_challenge else {
         return api_err(StatusCode::BAD_REQUEST, "request a new verification code").into_response();
     };
@@ -829,6 +833,10 @@ pub async fn auth_password(
             [("X-Email-Verification-Required", "true")],
             Json(json!({"detail": "verify your email and choose a new password"})),
         )
+            .into_response();
+    }
+    if state.is_admin_email(&email, auth.user.as_ref()).await {
+        return api_err(StatusCode::FORBIDDEN, "this email is reserved; use Google")
             .into_response();
     }
     state.rate_limiter.clear_account(&email);

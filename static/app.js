@@ -2209,10 +2209,6 @@ let authPendingEmail = "";
 let authBusy = false;
 
 function renderAuthStep() {
-  if (document.documentElement?.dataset?.loginProvider === "google") {
-    $("google-btn").classList.remove("hidden");
-    return;
-  }
   const verifying = !!authPendingEmail;
   const recovery = authMode === "recover";
   $("auth-note").textContent = recovery ? "ใช้เฉพาะรหัสล่าสุดที่ได้รับ และไม่ส่งรหัสให้ผู้อื่น" : "ใช้บัญชีอีเมลหรือ Google ของคุณ";
