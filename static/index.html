@@ -175,6 +175,7 @@
         </details>
       </aside>
       <div class="tasks-main">
+        <div id="tasks-score-notice" class="dim hidden" style="padding: 12px 16px"><span role="status"></span> <button type="button" class="link-btn hidden">ลองโหลดผลใหม่</button></div>
         <div class="task-list-head" aria-hidden="true"><span>ลำดับ</span><span>ชื่อโจทย์ / หมวด</span><span>ระดับ</span><span>ผลของคุณ</span></div>
         <div id="task-cards"></div>
         <div id="tasks-empty" class="dim hidden" style="padding:16px">
@@ -193,7 +194,8 @@
     </section>
     <section class="archive-section" aria-labelledby="archive-levels-title">
       <h3 id="archive-levels-title" class="section-title">เลือกตามระดับ</h3>
-      <div id="archive-groups"></div>
+      <div id="archive-score-notice" class="dim hidden" style="padding: 12px 16px"><span role="status"></span> <button type="button" class="link-btn hidden">ลองโหลดผลใหม่</button></div>
+    <div id="archive-groups"></div>
     </section>
   </section>
 
@@ -843,6 +845,6 @@
 
 <script src="/config.js?v=6"></script>
 <script src="/turnstile.js?v=1"></script>
-<script src="/app.js?v=88"></script>
+<script src="/app.js?v=90"></script>
 </body>
 </html>

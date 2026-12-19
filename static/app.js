@@ -17,7 +17,9 @@ const state = {
   homeSelected: null,
   homeOffset: 0,
   myBest: {},
-  myBestLoaded: false,
+  myBestStatus: "idle",
+  myBestRequest: null,
+  myBestPartial: false,
   detailCache: {},
   samples: {},           // "<pid>/<sample name>" -> {input, output} (fetched on click)
   contests: [],
@@ -771,6 +773,7 @@ async function submitWithQueueRetry(fd, pid) {
  * keep the answer for a moment so one render is not four round trips.
  * Cleared after a submission, when the answers are known to be stale. */
 const _getCache = new Map();
+const MINE_HISTORY = "mine=true";
 const _getInflight = new Map();
 let _getGen = 0;   // bumped on logout: late responses must not repopulate the cache
 
@@ -1262,8 +1265,10 @@ function filteredProblems() {
         if (!(/^\d+$/.test(qq) && String(p.no) === qq)) return false;
       }
     }
-    if (state.filter.status === "tried" && !(state.myBest && p.id in state.myBest)) return false;
-    if (state.filter.status === "solved" && !(state.myBest && state.myBest[p.id] === 100)) return false;
+    if (state.myBestStatus === "ready") {
+      if (state.filter.status === "tried" && !Object.hasOwn(state.myBest, p.id)) return false;
+      if (state.filter.status === "solved" && state.myBest[p.id] !== 100) return false;
+    }
     return true;
   });
   return sortProblemList(list);
@@ -1286,8 +1291,10 @@ function sortProblemList(list) {
 }
 
 function taskScoreHtml(pid) {
-  if (state.user && !state.myBestLoaded) return `<span class="score-untried">กำลังโหลด…</span>`;
-  const tried = state.myBest && state.myBest[pid] != null;
+  if (state.user && state.myBestStatus === "error") return `<span class="score-untried">โหลดผลไม่ได้</span>`;
+  if (state.user && state.myBestStatus !== "ready") return `<span class="score-untried">กำลังโหลด…</span>`;
+  const tried = Object.hasOwn(state.myBest, pid);
+  if (!tried && state.user && state.myBestPartial) return `<span class="score-untried">ไม่พบในผลล่าสุด</span>`;
   const s = tried ? state.myBest[pid] : 0;
   if (!tried) return `<span class="score-untried"><span class="status-ring" aria-hidden="true"></span>ยังไม่ได้ลอง</span>`;
   if (s === 100) return `<span class="score-solved">${icon("check")}ผ่านแล้ว</span>`;
@@ -1334,6 +1341,8 @@ function renderCatalogFilters() {
 }
 
 function renderTasksTable() {
+  void fetchMyBest();
+  renderMyBestNotice("tasks");
   syncDifficultyFilters();
   renderCatalogFilters();
   try {
@@ -1349,19 +1358,21 @@ function renderTasksTable() {
   $("filter-count").textContent = (filtering ? `พบ ${list.length} ข้อ` : "") +
     (state.is_admin && hiddenCount ? ` (มี ${hiddenCount} ข้อซ่อนจากผู้ใช้ทั่วไป)` : "");
   const box = $("task-cards");
-  box.innerHTML = "";
   $("tasks-empty").classList.toggle("hidden", list.length > 0);
   if (!state.problems.length) {
+    box.replaceChildren();
     $("tasks-empty").textContent = "ยังไม่มีโจทย์ให้แสดง ลองกลับมาใหม่อีกครั้ง";
     $("tasks-empty").classList.remove("hidden");
     return;
   }
   if (!state.user && state.filter.status !== "all") {
+    box.replaceChildren();
     $("tasks-empty").innerHTML = `<div class="empty-state"><p>เข้าสู่ระบบเพื่อดูโจทย์ที่คุณเคยลองทำ</p><a class="btn-ghost" href="#/login">เข้าสู่ระบบ</a></div>`;
     $("tasks-empty").classList.remove("hidden");
     return;
   }
   if (!list.length && filtering) {
+    box.replaceChildren();
     $("tasks-empty").innerHTML = `<div class="empty-state">
       <p>ไม่เจอโจทย์ที่ตรงเงื่อนไข</p>
       <button class="btn-ghost" type="button" id="filter-reset">ล้างตัวกรองทั้งหมด</button>
@@ -1370,62 +1381,122 @@ function renderTasksTable() {
     $("filter-reset").onclick = () => clearCatalogFilter("all");
     return;
   }
-  const showTag = $("show-tag").checked;
-  list.forEach((p) => {
-    const st = state.stats[p.id] || {};
-    const tags = (p.tags || []).map((t) => `<span class="tag-chip">${esc(t)}</span>`).join("");
-    // A real link: keyboard users can reach and open a problem (Tab + Enter).
-    const card = document.createElement("a");
-    card.className = "task-card";
-    card.href = "#/task/" + encodeURIComponent(p.id);
-    card.innerHTML = `
-      <span class="tc-number">${esc(String(p.no || "—").padStart(2, "0"))}</span>
-      <div class="tc-main">
-        <div class="tc-title">${problemNameHtml(p.title)}</div>
-        ${showTag ? `<div class="tc-tags">${tags || '<span class="dim">—</span>'}</div>` : ""}
-        ${st.solvers > 0 || p.hidden ? `<div class="tc-meta">${st.solvers > 0 ? `<span>ผ่านแล้ว ${esc(String(st.solvers))} คน</span>` : ""}${p.hidden ? badge("ซ่อนจาก Task", "hidden") : ""}</div>` : ""}
-      </div>
-      <div class="tc-difficulty">${diffBadge(p.difficulty)}</div>
-      <div class="tc-side score-wrap">${taskScoreHtml(p.id)}<span class="row-arrow" aria-hidden="true">↗</span></div>`;
-    card.onmouseenter = () => {
-      prefetchDetail(p.id);
-    };
-    card.onfocus = () => {
-      prefetchDetail(p.id);
-    };
-    box.appendChild(card);
-  });
-  if (state.user && !state.myBestLoaded) {
-    fetchMyBest().then(() => {
-      if (document.querySelector("#view-tasks.active")) renderTasksTable();
-    });
-  }
+  renderTaskCards(box, list, $("show-tag").checked);
   if (state.restoreTasksScroll) {
     state.restoreTasksScroll = false;
     window.scrollTo(0, state.tasksScrollY || 0);
   }
 }
 
+function renderTaskCards(box, list, showTag) {
+  const previous = new Map(Array.from(box.children, (card) => [card.dataset.problemId, card]));
+  let cursor = box.firstElementChild;
+  for (const p of list) {
+    const st = state.stats[p.id] || {};
+    const tags = (p.tags || []).map((t) => `<span class="tag-chip">${esc(t)}</span>`).join("");
+    const layout = `
+      <span class="tc-number">${esc(String(p.no || "—").padStart(2, "0"))}</span>
+      <div class="tc-main">
+        <div class="tc-title">${problemNameHtml(p.title)}</div>
+        ${showTag ? `<div class="tc-tags">${tags || '<span class="dim">—</span>'}</div>` : ""}
+        <div class="tc-meta hidden"></div>
+      </div>
+      <div class="tc-difficulty">${diffBadge(p.difficulty)}</div>
+      <div class="tc-side score-wrap"><span class="tc-score"></span><span class="row-arrow" aria-hidden="true">↗</span></div>`;
+    let card = previous.get(String(p.id));
+    previous.delete(String(p.id));
+    if (!card) {
+      card = document.createElement("a");
+      card.dataset.problemId = p.id;
+      card.className = "task-card";
+      card.href = "#/task/" + encodeURIComponent(p.id);
+      card.onmouseenter = card.onfocus = () => prefetchDetail(p.id);
+    }
+    if (card.taskLayout !== layout) {
+      card.innerHTML = layout;
+      card.taskLayout = layout;
+    }
+    const meta = card.querySelector(".tc-meta");
+    const details = (st.solvers > 0 ? `<span>ผ่านแล้ว ${esc(String(st.solvers))} คน</span>` : "")
+      + (p.hidden ? badge("ซ่อนจาก Task", "hidden") : "");
+    if (meta.taskDetails !== details) {
+      meta.innerHTML = details;
+      meta.classList.toggle("hidden", !details);
+      meta.taskDetails = details;
+    }
+    const score = card.querySelector(".tc-score");
+    const status = taskScoreHtml(p.id);
+    if (score.taskStatus !== status) {
+      score.innerHTML = status;
+      score.taskStatus = status;
+    }
+    if (card !== cursor) box.insertBefore(card, cursor);
+    cursor = card.nextElementSibling;
+  }
+  for (const old of previous.values()) old.remove();
+}
+
+const MY_BEST_LIMIT = 100;
+
+function renderMyBestNotice(view) {
+  const notice = $(view + "-score-notice");
+  if (!notice) return;
+  const status = state.user ? state.myBestStatus : "idle";
+  const message = status === "loading" ? "กำลังโหลดผลการฝึก…"
+    : status === "error" ? "โหลดผลการฝึกไม่ได้ แต่ยังเปิดโจทย์ได้"
+    : status === "ready" && state.myBestPartial ? "แสดงผลจากประวัติล่าสุด 100 รายการ" : "";
+  const label = notice.querySelector("[role=status]");
+  if (label.textContent !== message) label.textContent = message;
+  notice.classList.toggle("hidden", !message);
+  const retry = notice.querySelector("button");
+  retry.classList.toggle("hidden", status !== "error");
+  retry.onclick = () => {
+    if (!state.user || state.myBestStatus !== "error") return;
+    resetMyBest();
+    void fetchMyBest();
+    if (view === "tasks") renderTasksTable();
+    else renderArchive();
+  };
+}
+
 async function fetchMyBest() {
-  const gen = _getGen, pid = state.current;
-  state.myBestLoaded = true;
+  if (!state.user || state.myBestStatus !== "idle") return;
+  const email = state.user.email;
+  const request = new AbortController();
+  const current = () => state.myBestRequest === request && state.user?.email === email;
+  state.myBestRequest = request;
+  state.myBestStatus = "loading";
+  const timeout = setTimeout(() => request.abort(), 10000);
   try {
-    const h = await apiGetCached("/api/history?limit=100&mine=1", 15000);
-    if (gen !== _getGen) return;
-    const best = {};
-    ((h.configured && h.submissions) || []).forEach((r) => {
-      if (r.contest_id) return;   // contest scores belong to the contest board
-      best[r.problem] = Math.max(best[r.problem] || 0, r.score || 0);
+    const h = await apiFetch(`/api/history?limit=${MY_BEST_LIMIT}&${MINE_HISTORY}`, {
+      credentials: "include", signal: request.signal,
     });
+    if (!current()) return;
+    if (h.configured !== true || !Array.isArray(h.submissions)) throw new Error("Personal history unavailable");
+    const best = Object.create(null);
+    for (const row of h.submissions) {
+      if (row.contest_id || typeof row.problem !== "string" || !Number.isFinite(row.score)) continue;
+      best[row.problem] = Math.max(best[row.problem] ?? 0, row.score);
+    }
     state.myBest = best;
+    state.myBestPartial = h.submissions.length >= MY_BEST_LIMIT;
+    state.myBestStatus = "ready";
   } catch (e) {
-    if (gen !== _getGen) return;
-    state.myBest = state.myBest || {};
-    state.myBestLoaded = false;  // retry on next view render
+    if (!current()) return;
+    state.myBestStatus = "error";
+  } finally {
+    clearTimeout(timeout);
+    if (current()) {
+      state.myBestRequest = null;
+      if (document.querySelector("#view-tasks.active")) renderTasksTable();
+      if (document.querySelector("#view-archive.active")) renderArchive();
+    }
   }
 }
 /* ---------------- archive ---------------- */
 function renderArchive() {
+  void fetchMyBest();
+  renderMyBestNotice("archive");
   const tagCount = {};
   state.problems.forEach((p) => (p.tags || []).forEach((t) => {
     tagCount[t] = (tagCount[t] || 0) + 1;
@@ -1442,7 +1513,7 @@ function renderArchive() {
   const labels = { easy: "เริ่มต้น", medium: "ปานกลาง", hard: "ท้าทาย", unrated: "ยังไม่จัดระดับ" };
   const keys = [...new Set(state.problems.map((p) => p.difficulty || "unrated"))]
     .sort((a, b) => (DIFF_RANK[a] ?? 9) - (DIFF_RANK[b] ?? 9));
-  const progressReady = state.user && state.myBestLoaded;
+  const progressReady = state.user && state.myBestStatus === "ready";
   $("archive-groups").innerHTML = `<div class="archive-grid">` + keys.map((d) => {
     const list = state.problems.filter((p) => (p.difficulty || "unrated") === d);
     const solved = list.filter((p) => state.myBest && state.myBest[p.id] === 100).length;
@@ -1450,17 +1521,12 @@ function renderArchive() {
     return `<a class="archive-card" data-diff="${esc(d)}" href="#/tasks">` +
       `<div class="arch-top"><h4>${esc(labels[d] || d)}</h4>${diffBadge(d)}</div>` +
       (progressReady ? `<div class="arch-sub"><span>ทำผ่าน ${solved} / ${list.length} ข้อ</span><span>${pct}%</span></div><span class="arch-bar"><span class="arch-fill" style="width:${pct}%"></span></span>` :
-        `<p class="arch-description">${state.user ? "กำลังโหลดผลการฝึก…" : "เปิดดูโจทย์ในระดับนี้"}</p>`) +
+        `<p class="arch-description">${state.user ? (state.myBestStatus === "error" ? "โหลดผลการฝึกไม่ได้" : "กำลังโหลดผลการฝึก…") : "เปิดดูโจทย์ในระดับนี้"}</p>`) +
       `<span class="archive-level-open">ดูโจทย์ ${icon("back")}</span></a>`;
   }).join("") + `</div>`;
   $("archive-groups").querySelectorAll("[data-diff]").forEach((link) => {
     link.onclick = () => applyHomeFilter(link.dataset.diff === "unrated" ? "" : link.dataset.diff);
   });
-  if (state.user && !state.myBestLoaded) {
-    fetchMyBest().then(() => {
-      if (document.querySelector("#view-archive.active")) renderArchive();
-    });
-  }
 }
 
 /* ---------------- task detail ---------------- */
@@ -1707,9 +1773,9 @@ async function refreshYourScore() {
     return;
   }
   try {
-    const h = await apiGetCached(`/api/history?limit=100&problem=${encodeURIComponent(state.current)}&mine=1`, 10000);
+    const h = await apiGetCached(`/api/history?limit=100&problem=${encodeURIComponent(state.current)}&${MINE_HISTORY}`, 10000);
     if (gen !== _getGen || pid !== state.current) return;
-    const rows = (h.configured && h.submissions) || [];
+    const rows = ((h.configured && h.submissions) || []).filter(r => !r.contest_id);
     const best = rows.reduce((m, r) => Math.max(m, r.score || 0), 0);
     const ysn = $("your-score-num");
     ysn.textContent = rows.length ? `${best}/100` : "0";
@@ -1785,7 +1851,7 @@ async function loadTaskMine() {
   }
   body.innerHTML = skel(4);
   try {
-    const h = await apiGetCached(`/api/history?limit=100&problem=${encodeURIComponent(state.current)}&mine=1`, 10000);
+    const h = await apiGetCached(`/api/history?limit=100&problem=${encodeURIComponent(state.current)}&${MINE_HISTORY}`, 10000);
     if (gen !== _getGen || pid !== state.current) return;
     const rows = (h.configured && h.submissions) || [];
     if (!rows.length) {
@@ -1829,8 +1895,6 @@ async function refreshMe() {
     state.contestCache = {};
     if (state.user && state.authReady) await Promise.all([refreshProblems(), fetchStats()]);
   }
-  state.myBestLoaded = false;
-  state.myBest = {};
   $("login-btn").classList.toggle("hidden", !!state.user);
   $("signup-btn").classList.toggle("hidden", !!state.user);
   $("logout-btn").classList.toggle("hidden", !state.user);
@@ -1917,6 +1981,15 @@ function clearSignedOutWorkspace() {
   clearMemberWorkspace();
 }
 
+function resetMyBest() {
+  const previous = state.myBestRequest;
+  state.myBestRequest = null;
+  state.myBestStatus = "idle";
+  state.myBestPartial = false;
+  state.myBest = Object.create(null);
+  if (previous) previous.abort();
+}
+
 function clearMemberWorkspace() {
   activateWorkspace();
   // Identity changed: the cached problem list (and the solved marks) must not
@@ -1932,15 +2005,14 @@ function clearMemberWorkspace() {
   state.file = null;
   state.current = null;
   state.contest = null;
-  state.myBest = {};
-  state.myBestLoaded = false;
+  resetMyBest();
   state.settingsDraft = null;
   ["submit-btn", "admin-add-btn", "rejudge-btn", "ct-save"].forEach(id => { $(id).disabled = false; });
   $("admin-add-email").value = "";
   ["ct-id", "ct-title", "ct-start", "ct-end", "ct-problem-search"].forEach(id => { $(id).value = ""; });
   state.editingContest = "";
   $("ct-editor").classList.add("hidden");
-  ["result-body", "hist-body", "hist-stats", "task-mine-body", "report-mine",
+  ["result-body", "hist-body", "hist-stats", "task-mine-body", "report-mine", "task-cards", "archive-groups",
     "overview-stats", "overview-problems", "overview-recent", "overview-hidden", "overview-health",
     "admin-history-body", "admin-history-pager", "admin-history-meta", "admin-reports",
     "admins-list", "admin-candidates", "ct-list", "ct-announcements", "plag-body",
@@ -2647,6 +2719,7 @@ async function doSubmit() {
     state.jobResults[pid] = { result: result, secs: secs };
     forgetJob(pid);
     invalidateGetCache();     // history/stats changed, but the identity did not
+    resetMyBest();
     if (state.current === pid && document.querySelector("#view-task.active")) {
       renderResults(result, secs);
       $("result-body").scrollIntoView({ behavior: "smooth", block: "start" });
@@ -2655,7 +2728,6 @@ async function doSubmit() {
     }
     await fetchStats();
     if (!current()) return;
-    state.myBestLoaded = false;
     renderTasksTable();
     refreshYourScore();
     if (state.taskTab === "subs") loadTaskSubs();
@@ -3000,7 +3072,7 @@ async function loadHistory(force) {
   }
   body.innerHTML = skel(6);
   try {
-    const path = `/api/history?limit=100${filt ? `&problem=${encodeURIComponent(filt)}` : ""}&mine=1`;
+    const path = `/api/history?limit=100${filt ? `&problem=${encodeURIComponent(filt)}` : ""}&${MINE_HISTORY}`;
     // The refresh button must bypass the short cache (force === true); change
     // handlers receive an Event object and keep using the cached read.
     const h = await apiGetCached(path, 10000, force === true);

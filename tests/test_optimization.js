@@ -36,7 +36,7 @@ test('late personal history cannot paint after logout or account switching', asy
 });
 test('manual refresh replaces the cached answer for subsequent visits', async () => {
   const {c,requests} = cacheHarness();
-  const path='/api/history?limit=100&mine=1';
+  const path='/api/history?limit=100&mine=true';
   const first=c.apiGetCached(path,10000); requests[0].resolve({configured:false,submissions:[],version:1}); await first;
   const second=c.loadHistory(true); requests[1].resolve({configured:false,submissions:[],version:2}); await second;
   assert.equal((await c.apiGetCached(path,10000)).version,2);
