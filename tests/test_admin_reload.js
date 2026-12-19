@@ -12,8 +12,9 @@ function deferred() {
   return { promise, resolve, reject };
 }
 
-function harness({ me, restore = async () => ({ restored: false }), stats = async () => {}, route = '#/admin', healthFails = false }) {
-  const nodes = new Map(), events = new Map(), queued = [], calls = [], replaced = [];
+function harness({ me, restore = async () => ({ restored: false }), stats = async () => {}, route = '#/admin',
+  healthFails = false, problems = [] }) {
+  const nodes = new Map(), events = new Map(), queued = [], calls = [], replaced = [], opened = [], notices = [];
   let hash = route, adminLoads = 0;
   function node(id) {
     if (!nodes.has(id)) {
@@ -30,7 +31,10 @@ function harness({ me, restore = async () => ({ restored: false }), stats = asyn
     }
     return nodes.get(id);
   }
-  const views = ['home', 'admin', 'tasks', 'login'].map((v) => node('view-' + v));
+  const views = ['home', 'admin', 'tasks', 'task', 'login', 'history', 'submission', 'contests', 'contest']
+    .map((v) => node('view-' + v));
+  const reportsTab = node('reports-tab');
+  reportsTab.dataset.adminTab = 'reports';
   const location = {
     get hash() { return hash; },
     set hash(value) { hash = value; queued.push(() => events.get('hashchange')()); },
@@ -39,7 +43,7 @@ function harness({ me, restore = async () => ({ restored: false }), stats = asyn
   };
   const context = vm.createContext({
     $: node, location, history: { state: null, replaceState() {} },
-    document: { querySelectorAll: (q) => q === '.view' ? views : [],
+    document: { querySelectorAll: (q) => q === '.view' ? views : q === '[data-admin-tab]' ? [reportsTab] : [],
       querySelector: () => null, addEventListener() {} },
     window: { scrollY: 0, scrollTo() {}, addEventListener: (name, fn) => events.set(name, fn),
       matchMedia: () => ({ matches: true, addEventListener() {} }) },
@@ -49,8 +53,14 @@ function harness({ me, restore = async () => ({ restored: false }), stats = asyn
       if (url === '/api/auth/me') return me();
       if (url === '/api/auth/restore') return restore();
       if (url === '/api/health') { if (healthFails) throw new Error('synthetic outage'); return { ok: true }; }
-      if (url === '/api/problems') return { problems: [] };
+      if (url === '/api/problems') return { problems };
       if (url === '/api/home') return { problems: [], configured: true, summary: {} };
+      if (url.startsWith('/api/reports?')) {
+        const { searchParams } = new URL(url, 'http://fixture.invalid');
+        if (searchParams.get('all') !== 'true') throw new Error('Invalid report scope');
+        return { configured: true, reports: [{ id: 'fixture', status: 'open', problem: 'fixture-task',
+          kind: 'bug', message: 'Synthetic report' }] };
+      }
       throw new Error('Unexpected API request: ' + url);
     },
     _getGen: 0, clearGetCache() { context._getGen++; }, problemRowsForIdentity: (rows) => rows,
@@ -59,7 +69,13 @@ function harness({ me, restore = async () => ({ restored: false }), stats = asyn
     openPalette() {}, maybeShowCookieBanner() {}, loadProblemsCache: () => false,
     problemsCacheAgeMs: () => Infinity, saveProblemsCache() {}, buildFilterOptions() {},
     stopContestTicker() {}, renderHome() {}, renderTasksTable() {}, setAuthMode() {},
-    loadHistory() {}, loadAdminReports() {}, loadAdmins() {}, addAdminByEmail() {}, loadAdminHistory() {},
+    selectProblem: (id) => opened.push(['task', id]),
+    loadSubmission: (id) => opened.push(['submission', id]),
+    renderContest: (id) => opened.push(['contest', id]),
+    renderContests() {}, loadHistory() {}, loadAdmins() {}, addAdminByEmail() {}, loadAdminHistory() {},
+    toast: (message) => notices.push(message), skel: () => 'loading', shortTime: () => '09:00',
+    badge: (label) => label, esc: (value) => String(value),
+    setDashCount(id, value) { node(id).textContent = value; },
     fetchStats: () => { calls.push('/api/stats'); return stats(); }, buildProblemSelect() {}, renderContestProblemPicker() {},
     loadAdminContests() { adminLoads++; }, loadOverview() { adminLoads++; },
   });
@@ -72,10 +88,11 @@ function harness({ me, restore = async () => ({ restored: false }), stats = asyn
   load('function show(view)', '/* ---------------- home');
   load('async function refreshMe()', '$("login-btn").onclick');
   load('async function refreshProblems()', '/* Canonical tag taxonomy');
+  load('async function loadAdminReports()', '/* ---------------- password auth');
   load('const ADMIN_TABS =', 'function setAdminsStatus(');
   load('function filterValues(', 'function syncDifficultyFilters(');
   load('async function init()', '\ninit();');
-  return { context, state: vm.runInContext('state', context), node, location, calls, replaced,
+  return { context, state: vm.runInContext('state', context), node, location, calls, replaced, opened, notices,
     loads: () => adminLoads,
     start: () => context.init(),
     async flush() {
@@ -88,6 +105,58 @@ function harness({ me, restore = async () => ({ restored: false }), stats = asyn
 const admin = { user: { email: 'admin@example.invalid', name: 'Synthetic Admin' }, is_admin: true, profile: {} };
 const regular = { user: { email: 'student@example.invalid' }, is_admin: false, profile: {} };
 const anonymous = { user: null, is_admin: false };
+
+test('the admin Reports tab sends a literal boolean query and renders results', async () => {
+  const h = harness({ me: async () => admin });
+  await h.start();
+  assert.equal(h.calls.some((url) => url.startsWith('/api/reports?')), false);
+  h.node('reports-tab').onclick();
+  await h.flush();
+  assert.match(h.node('admin-reports').innerHTML, /Synthetic report/);
+  assert.equal(h.node('admin-reports-count').textContent, '1 รายการ');
+});
+
+test('a regular user never receives the admin Reports action or makes an admin Reports request', async () => {
+  const h = harness({ me: async () => regular });
+  await h.start(); await h.flush();
+  assert.equal(h.node('admin-content').classList.contains('hidden'), true);
+  assert.equal(h.node('reports-tab').onclick, undefined);
+  assert.equal(h.calls.some((url) => url.startsWith('/api/reports?')), false);
+});
+
+for (const [prefix, fallback, view] of [
+  ['task', '#/tasks', 'tasks'], ['submission', '#/history', 'history'], ['contests', '#/contests', 'contests'],
+]) {
+  test(`malformed or empty ${prefix} links replace the URL with a usable list without detail requests`, async () => {
+    const h = harness({ me: async () => regular, route: `#/${prefix}/%E0%A4%A` });
+    await h.start(); await h.flush();
+    assert.equal(h.location.hash, fallback);
+    assert.ok(h.node(`view-${view}`).classList.contains('active'));
+    assert.deepEqual(h.opened, []);
+    assert.equal(h.calls.some((url) => url.startsWith('/api/problems/')), false);
+    assert.deepEqual(h.replaced, [fallback]);
+    assert.match(h.notices[0], /เปิดลิงก์นี้ไม่ได้/);
+    h.location.hash = `#/${prefix}/`; await h.flush();
+    assert.equal(h.location.hash, fallback);
+    assert.deepEqual(h.replaced, [fallback, fallback]);
+  });
+}
+
+test('encoded task, submission and contest bookmarks and numeric task aliases still open', async () => {
+  const token = 'ข้อ+หนึ่ง%';
+  const h = harness({ me: async () => regular, route: '#/tasks', problems: [{ id: token, no: 42 }] });
+  await h.start();
+  for (const [prefix, view, encoded] of [
+    ['task', 'task', '%34%32'], ['task', 'task', encodeURIComponent(token)],
+    ['submission', 'submission', encodeURIComponent(token)], ['contests', 'contest', encodeURIComponent(token)],
+  ]) {
+    h.location.hash = `#/${prefix}/${encoded}`;
+    await h.flush();
+    assert.ok(h.node(`view-${view}`).classList.contains('active'));
+    assert.deepEqual(h.opened.at(-1), [view, token]);
+  }
+  assert.deepEqual(h.replaced, []);
+});
 
 test('explicitly absent remember cookie skips restoration without granting an identity', async () => {
   const h = harness({ me: async () => ({...anonymous, restore_available: false}) });

@@ -943,6 +943,16 @@ function _syncHistoryEntry(kind) {
   } catch (e) { /* history disabled: navigation still works, only the hint is lost */ }
 }
 
+function decodeDetailToken(hash, prefix) {
+  try { return decodeURIComponent(hash.slice(prefix.length)) || null; }
+  catch { return null; }
+}
+
+function replaceInvalidDetail(fallback) {
+  toast("เปิดลิงก์นี้ไม่ได้ กำลังกลับไปหน้ารายการ", "t-err");
+  _nav(fallback, "replace");
+}
+
 /* Task-to-task jumps replace the history entry instead of pushing: opening
  * problem B from problem A must not stack. From anywhere else (list, palette,
  * history, contest) navigation pushes normally. */
@@ -965,9 +975,12 @@ document.addEventListener("click", (e) => {
     return;
   }
   if (target.startsWith("#/task/") && (location.hash || "").startsWith("#/task/")) {
-    e.preventDefault();
-    openTask(decodeURIComponent(target.slice("#/task/".length)));
-    return;
+    const token = decodeDetailToken(target, "#/task/");
+    if (token !== null) {
+      e.preventDefault();
+      openTask(token);
+      return;
+    }
   }
   if (target !== (location.hash || "#/")) _pendingNav = { kind: "push", to: target };
 });
@@ -988,11 +1001,14 @@ async function openTaskByToken(token) {
 function currentRouteRender() {
   const h = location.hash || "#/";
   if (h.startsWith("#/submission/")) {
-    const sid = decodeURIComponent(h.slice("#/submission/".length));
+    const sid = decodeDetailToken(h, "#/submission/");
+    if (sid === null) return null;
     return () => loadSubmission(sid);
   }
   if (h.startsWith("#/task/")) {
-    const pid = resolveTaskToken(decodeURIComponent(h.slice("#/task/".length)));
+    const token = decodeDetailToken(h, "#/task/");
+    if (token === null) return null;
+    const pid = resolveTaskToken(token);
     if (!pid) return null;
     return () => selectProblem(pid);
   }
@@ -1000,7 +1016,8 @@ function currentRouteRender() {
   if (h === "#/archive") return () => renderArchive();
   if (h === "#/contests") return () => renderContests();
   if (h.startsWith("#/contests/")) {
-    const cid = decodeURIComponent(h.slice("#/contests/".length));
+    const cid = decodeDetailToken(h, "#/contests/");
+    if (cid === null) return null;
     return () => renderContest(cid);
   }
   if (h === "#/history") return () => loadHistory();
@@ -1036,13 +1053,17 @@ function router() {
   }
   if (!h.startsWith("#/contests/")) stopContestTicker();
   if (h.startsWith("#/submission/")) {
+    const sid = decodeDetailToken(h, "#/submission/");
+    if (sid === null) return replaceInvalidDetail("#/history");
     show("submission");
     setTitle("submission");
-    loadSubmission(decodeURIComponent(h.slice("#/submission/".length)));
+    loadSubmission(sid);
     return;
   }
   if (h.startsWith("#/task/")) {
-    openTaskByToken(decodeURIComponent(h.slice("#/task/".length)));
+    const token = decodeDetailToken(h, "#/task/");
+    if (token === null) return replaceInvalidDetail("#/tasks");
+    openTaskByToken(token);
     return;
   }
   if (h === "#/tasks") { show("tasks"); setTitle("tasks"); state.restoreTasksScroll = true; renderTasksTable(); return; }
@@ -1050,7 +1071,8 @@ function router() {
   if (h === "#/leaderboard") { _nav("#/tasks", "replace"); return; }
   if (h === "#/contests") { show("contests"); setTitle("contests"); renderContests(); return; }
   if (h.startsWith("#/contests/")) {
-    const cid = decodeURIComponent(h.slice("#/contests/".length));
+    const cid = decodeDetailToken(h, "#/contests/");
+    if (cid === null) return replaceInvalidDetail("#/contests");
     show("contest");
     setTitle("contest");
     renderContest(cid);
@@ -2222,7 +2244,7 @@ async function loadAdminReports() {
   box.classList.add("dim");
   box.innerHTML = skel(3);
   try {
-    const d = await apiGet("/api/reports?all=1&limit=50");
+    const d = await apiGet("/api/reports?all=true&limit=50");
     if (!current()) return;
     const rows = (d.configured && d.reports) || [];
     setDashCount("admin-reports-count", `${rows.length} รายการ`);
