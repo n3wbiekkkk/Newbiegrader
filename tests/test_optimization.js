@@ -125,7 +125,7 @@ test('late identity response cannot restore an account after logout refresh wins
     apiGet:()=>new Promise(resolve=>requests.push(resolve)), clearGetCache(){}, clearMemberWorkspace(){},
     $:()=>({classList:{toggle(){}},textContent:''}),location:{hash:'#/tasks'},setLang(){}});
   vm.runInContext(slice('function problemRowsForIdentity(', 'const _byPidIndex'),c);
-  vm.runInContext(slice('async function refreshMe()', '$("login-btn").onclick'),c);
+  vm.runInContext(slice('async function refreshMe(', '$("login-btn").onclick'),c);
   const old=c.refreshMe(),latest=c.refreshMe();
   requests[1]({user:null,is_admin:false});await latest;
   requests[0]({user:{email:'old@example.invalid'},is_admin:true});await old;

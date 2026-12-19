@@ -745,8 +745,8 @@ async function apiFetch(path, opts) {
   return data;
 }
 
-function apiGet(path) {
-  return apiFetch(path, { credentials: "include" });
+function apiGet(path, signal) {
+  return apiFetch(path, { credentials: "include", signal });
 }
 
 async function submitWithQueueRetry(fd, pid) {
@@ -836,10 +836,10 @@ function apiDelete(path) {
   return apiFetch(path, { method: "DELETE", credentials: "include" });
 }
 
-async function fetchStats() {
+async function fetchStats(signal) {
   const gen = _getGen;
   try {
-    const s = await apiGet("/api/stats");
+    const s = await apiGet("/api/stats", signal);
     if (gen !== _getGen) return;
     state.stats = (s && s.configured && s.stats) || {};
     state.statsLoaded = !!(s && s.configured);
@@ -1889,13 +1889,13 @@ async function loadTaskMine() {
   }
 }
 /* ---------------- auth ---------------- */
-async function refreshMe() {
+async function refreshMe(signal) {
   const seq = state.meSeq = (state.meSeq || 0) + 1;
   const previousIdentity = JSON.stringify([state.user && state.user.email, !!state.is_admin]);
   let embedded = null;
   let restoreAvailable;
   try {
-    const me = await apiGet("/api/auth/me");
+    const me = await apiGet("/api/auth/me", signal);
     if (seq !== state.meSeq) return;
     state.authError = false;
     state.user = (me && me.user) || null;
@@ -1915,7 +1915,7 @@ async function refreshMe() {
     state.problems = problemRowsForIdentity(state.problems);
     state.contests = [];
     state.contestCache = {};
-    if (state.user && state.authReady) await Promise.all([refreshProblems(), fetchStats()]);
+    if (state.user && state.authReady) await Promise.all([refreshProblems(signal), fetchStats(signal)]);
   }
   $("login-btn").classList.toggle("hidden", !!state.user);
   $("signup-btn").classList.toggle("hidden", !!state.user);
@@ -1932,7 +1932,7 @@ async function refreshMe() {
     let prof = embedded && embedded.profile ? embedded.profile : null;
     if (!prof) {
       try {
-        const data = await apiGet("/api/profile");
+        const data = await apiGet("/api/profile", signal);
         prof = data.profile || null;
       } catch (e) { /* ignore */ }
     }
@@ -2389,20 +2389,28 @@ async function doPasswordAuth(resend = false) {
   authBusy = true;
   for (const id of ["auth-go", "auth-resend", "auth-recover", "google-btn"]) $(id).disabled = true;
   err.textContent = "กำลังดำเนินการ...";
+  const requestingCode = path === "/api/auth/email/request";
+  const uncertain = requestingCode ? "ยังยืนยันผลการส่งรหัสไม่ได้ กรุณาตรวจอีเมลก่อนขอรหัสใหม่"
+    : verifying ? "ยังยืนยันผลการตั้งรหัสผ่านไม่ได้ ลองเข้าสู่ระบบด้วยรหัสผ่านใหม่ก่อนขอรหัสยืนยันอีกครั้ง"
+    : "ยังยืนยันผลการเข้าสู่ระบบไม่ได้ กรุณาลองอีกครั้ง";
+  let signal;
   try {
-    if (path === "/api/auth/email/request") {
+    if (requestingCode) {
       if (typeof globalThis.GraderBotVerification?.token !== "function") {
         throw new Error("ระบบตรวจสอบผู้ใช้งานยังไม่พร้อม กรุณาโหลดหน้าเว็บใหม่");
       }
       const token = await globalThis.GraderBotVerification.token();
       if (token) payload["cf-turnstile-response"] = token;
     }
+    signal = AbortSignal.timeout(20000);
     const r = await fetch(API + path, {
-      method: "POST", credentials: "include",
+      method: "POST", credentials: "include", signal,
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     });
-    const d = await r.json().catch(() => ({}));
+    const d = await r.json().catch(() => null);
+    signal.throwIfAborted();
+    signal = undefined;
     if (!r.ok) {
       if (r.status === 403 && r.headers.get("X-Email-Verification-Required") === "true") {
         authBusy = false;
@@ -2417,9 +2425,10 @@ async function doPasswordAuth(resend = false) {
         return;
       }
       throw new Error(r.status === 503 ? "ระบบยืนยันอีเมลไม่พร้อม กรุณาลองภายหลัง" :
-        (d.detail || `HTTP ${r.status}`));
+        (d?.detail || `HTTP ${r.status}`));
     }
-    if (d.verification_required) {
+    if (d?.ok !== true || requestingCode !== (d.verification_required === true)) throw new Error(uncertain);
+    if (requestingCode) {
       authPendingEmail = email;
       $("auth-email").value = email;
       $("auth-pass").value = "";
@@ -2432,14 +2441,20 @@ async function doPasswordAuth(resend = false) {
     $("auth-pass").value = "";
     $("auth-code").value = "";
     authPendingEmail = "";
-    await refreshMe();
+    await refreshMe(AbortSignal.timeout(10000));
+    if (state.user?.email !== email) {
+      authBusy = false;
+      setAuthMode("login");
+      throw new Error("ยืนยันการเข้าสู่ระบบในเบราว์เซอร์ไม่ได้ กรุณาลองเข้าสู่ระบบใหม่");
+    }
     location.hash = loginDestination();
   } catch (e) {
+    err.classList.remove("hidden");
     err.classList.add("bad");
-    err.textContent = e.message;
+    err.textContent = signal?.aborted ? "ระบบใช้เวลานานเกินไป " + uncertain : e.message;
   } finally {
     authBusy = false;
-    if (path === "/api/auth/email/request") {
+    if (requestingCode) {
       globalThis.GraderBotVerification?.reset();
       renderAuthStep();
     }
@@ -4676,10 +4691,10 @@ function problemsCacheAgeMs() {
   } catch (e) { return Infinity; }
 }
 
-async function refreshProblems() {
+async function refreshProblems(signal) {
   const gen = _getGen;
   try {
-    const d = await apiGet("/api/problems");
+    const d = await apiGet("/api/problems", signal);
     if (gen !== _getGen || !state.user) return false;
     if (d && Array.isArray(d.problems)) {
       state.problems = problemRowsForIdentity(d.problems);

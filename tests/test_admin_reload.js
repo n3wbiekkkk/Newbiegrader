@@ -86,8 +86,8 @@ function harness({ me, restore = async () => ({ restored: false }), stats = asyn
   }
   load('const state =', 'const _sampleInflight');
   load('function show(view)', '/* ---------------- home');
-  load('async function refreshMe()', '$("login-btn").onclick');
-  load('async function refreshProblems()', '/* Canonical tag taxonomy');
+  load('async function refreshMe(', '$("login-btn").onclick');
+  load('async function refreshProblems(', '/* Canonical tag taxonomy');
   load('async function loadAdminReports()', '/* ---------------- password auth');
   load('const ADMIN_TABS =', 'function setAdminsStatus(');
   load('function filterValues(', 'function syncDifficultyFilters(');

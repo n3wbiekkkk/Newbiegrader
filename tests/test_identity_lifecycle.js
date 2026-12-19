@@ -48,7 +48,7 @@ function harness() {
   load('function clearGetCache()', 'function invalidateGetCache()');
   load('function resetPlayground()', 'async function doRun()');
   load('function clearSignedOutWorkspace()', '$("logout-btn").onclick = signOut;');
-  load('async function refreshMe()', 'async function restoreInitialSession()');
+  load('async function refreshMe(', 'async function restoreInitialSession()');
   load('async function doSubmit()', '/* The verdict label');
   load('const polling = new Set();', 'function jobStateText(');
   load('async function loadAdmins()', 'async function addAdminByEmail(');

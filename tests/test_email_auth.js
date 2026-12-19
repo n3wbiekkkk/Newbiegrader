@@ -7,7 +7,7 @@ const { test } = require('node:test');
 const source = fs.readFileSync(path.join(__dirname, '../static/app.js'), 'utf8');
 const code = source.slice(source.indexOf('let authMode = "login";'), source.indexOf('/* A versioned notice'));
 
-function harness(replies) {
+function harness(replies, { sessionEmail = 'proof@example.invalid' } = {}) {
   const bot = { value: null, resets: 0, checks: 0, prepare() {},
     async token() { this.checks++; return this.value; },
     reset() { this.resets++; this.value = null; } };
@@ -15,6 +15,8 @@ function harness(replies) {
   const calls = [];
   let refreshed = 0;
   let focused = '';
+  const state = { user: null };
+  let timeout;
   function node(id) {
     if (!nodes.has(id)) {
       const classes = new Set();
@@ -37,20 +39,87 @@ function harness(replies) {
     querySelectorAll: (selector) => selector === '[data-authtab]' ? tabs : [],
     querySelector: (selector) => tabs.find((tab) => selector === `[data-authtab="${tab.dataset.authtab}"]`),
   },
-    API: '', location: { hash: '#/login' }, refreshMe: async () => { refreshed++; },
+    API: '', location: { hash: '#/login' }, state,
+    refreshMe: async () => { refreshed++; state.user = sessionEmail ? { email: sessionEmail } : null; },
+    AbortSignal: { timeout(ms) { assert.ok(ms >= 1000 && ms <= 30000); timeout = new AbortController(); return timeout.signal; } },
     loginDestination: () => '#/tasks',
     GraderBotVerification: bot,
     fetch: async (url, init) => {
       calls.push({ url, payload: JSON.parse(init.body), init });
       const next = replies.shift();
-      if (typeof next === 'function') return next();
+      if (typeof next === 'function') return next(init);
       return { ok: next.status < 400, status: next.status,
         headers: { get: (k) => (next.headers || {})[k] || null }, json: async () => next.body || {} };
     } });
   vm.runInContext(code, context);
   node('auth-email').value = '  PROOF@example.invalid  ';
-  return { node, context, calls, bot, refreshed: () => refreshed, focused: () => focused };
+  return { node, context, calls, bot, refreshed: () => refreshed, focused: () => focused,
+    timeOut() { timeout?.abort(new DOMException('Synthetic deadline', 'TimeoutError')); } };
 }
+
+test('an empty success response leaves login usable without redirecting or claiming success', async () => {
+  const h = harness([{ status: 200 }]);
+  h.node('auth-pass').value = 'synthetic-password';
+  await h.context.doPasswordAuth();
+  assert.equal(h.context.location.hash, '#/login');
+  assert.equal(h.refreshed(), 0);
+  assert.match(h.node('auth-err').textContent, /ยืนยันผล/);
+  assert.equal(h.node('auth-go').disabled, false);
+});
+
+test('a request that does not confirm an email challenge does not offer a code field', async () => {
+  const h = harness([{ status: 202, body: { ok: true } }]);
+  h.context.setAuthMode('register');
+  await h.context.doPasswordAuth();
+  assert.equal(h.node('row-auth-code').classList.contains('hidden'), true);
+  assert.match(h.node('auth-err').textContent, /ตรวจอีเมล/);
+  assert.equal(h.refreshed(), 0);
+});
+
+test('a confirmed sign-in response without a matching browser session stays on login', async () => {
+  const h = harness([{ status: 200, body: { ok: true } }], { sessionEmail: null });
+  h.node('auth-pass').value = 'synthetic-password';
+  await h.context.doPasswordAuth();
+  assert.equal(h.refreshed(), 1);
+  assert.equal(h.context.location.hash, '#/login');
+  assert.match(h.node('auth-err').textContent, /ยืนยันการเข้าสู่ระบบ/);
+  assert.equal(h.node('auth-go').disabled, false);
+});
+
+test('after a confirmed password change without a session, the next action is sign-in, not a new email', async () => {
+  const h = harness([{ status: 202, body: { ok: true, verification_required: true } },
+    { status: 200, body: { ok: true } }, { status: 401 }], { sessionEmail: null });
+  h.context.setAuthMode('recover');
+  await h.context.doPasswordAuth();
+  h.node('auth-code').value = '12345678';
+  h.node('auth-pass').value = 'synthetic-new-password';
+  await h.context.doPasswordAuth();
+  assert.equal(h.node('auth-heading').textContent, 'เข้าสู่ระบบ');
+  assert.ok(h.node('row-auth-code').classList.contains('hidden'));
+  assert.equal(h.node('auth-err').classList.contains('hidden'), false);
+  h.node('auth-pass').value = 'synthetic-new-password';
+  await h.context.doPasswordAuth();
+  assert.deepEqual(h.calls.map((call) => call.url), [
+    '/api/auth/email/request', '/api/auth/email/verify', '/api/auth/password',
+  ]);
+});
+
+test('a stalled request stops waiting, leaves auth usable and never resends the email automatically', async () => {
+  const h = harness([({ signal }) => new Promise((resolve, reject) => {
+    if (signal) signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    else resolve({ ok: false, status: 503, json: async () => ({}) });
+  })]);
+  h.context.setAuthMode('recover');
+  const pending = h.context.doPasswordAuth();
+  await new Promise(setImmediate);
+  h.timeOut();
+  await pending;
+  assert.equal(h.calls.length, 1);
+  assert.match(h.node('auth-err').textContent, /นานเกินไป/);
+  assert.match(h.node('auth-err').textContent, /ตรวจอีเมล/);
+  assert.equal(h.node('auth-go').disabled, false);
+  assert.equal(h.refreshed(), 0);
+});
 
 test('password recovery has its own heading, hides signup tabs and sends no unsolicited email', () => {
   const h = harness([]);
@@ -66,7 +135,7 @@ test('password recovery has its own heading, hides signup tabs and sends no unso
 });
 
 test('recovery retains the OTP and bot boundary and submits a new password only after verification', async () => {
-  const h = harness([{ status: 202, body: { verification_required: true } }, { status: 200, body: { ok: true } }]);
+  const h = harness([{ status: 202, body: { ok: true, verification_required: true } }, { status: 200, body: { ok: true } }]);
   h.context.setAuthMode('recover');
   h.bot.value = 'synthetic-bot-token';
   await h.context.doPasswordAuth();
@@ -85,7 +154,7 @@ test('recovery retains the OTP and bot boundary and submits a new password only 
 });
 
 test('email request submits a fresh bot token and resets it after success or failure', async () => {
-  const h = harness([{ status: 503 }, { status: 202, body: { verification_required: true } }]);
+  const h = harness([{ status: 503 }, { status: 202, body: { ok: true, verification_required: true } }]);
   h.context.setAuthMode('register');
   h.bot.value = 'first-synthetic-token';
   await h.context.doPasswordAuth();
@@ -122,7 +191,7 @@ test('auth tabs expose the active panel and support keyboard navigation without 
 });
 
 test('signup requests proof without sending or retaining a preselected password', async () => {
-  const h = harness([{ status: 202, body: { verification_required: true } }]);
+  const h = harness([{ status: 202, body: { ok: true, verification_required: true } }]);
   h.context.setAuthMode('register');
   h.node('auth-pass').value = 'synthetic-preselected';
   await h.context.doPasswordAuth();
@@ -147,7 +216,7 @@ test('registration asks for the missing email without requesting a hidden passwo
 });
 
 test('verification posts code and newly chosen password; clears both after success', async () => {
-  const h = harness([{ status: 202, body: { verification_required: true } }, { status: 200 }]);
+  const h = harness([{ status: 202, body: { ok: true, verification_required: true } }, { status: 200, body: { ok: true } }]);
   h.context.setAuthMode('register');
   await h.context.doPasswordAuth();
   h.node('auth-code').value = '12345678';
@@ -176,7 +245,7 @@ test('legacy login moves to proof setup without sending an unsolicited email', a
 });
 
 test('resend uses only the bound email and preserves the challenge on rate limit', async () => {
-  const h = harness([{ status: 202, body: { verification_required: true } },
+  const h = harness([{ status: 202, body: { ok: true, verification_required: true } },
     { status: 429, headers: { 'Retry-After': '59' } }]);
   h.context.setAuthMode('register');
   await h.context.doPasswordAuth();
@@ -197,13 +266,13 @@ test('concurrent clicks issue one request and busy tabs cannot change the flow',
   h.context.setAuthMode('login');
   await h.context.doPasswordAuth();
   assert.equal(h.calls.length, 1);
-  resolve({ ok: true, status: 202, json: async () => ({ verification_required: true }) });
+  resolve({ ok: true, status: 202, json: async () => ({ ok: true, verification_required: true }) });
   await first;
   assert.equal(h.node('auth-pass').autocomplete, 'new-password');
 });
 
 test('provider outage and malformed code do not navigate or authenticate', async () => {
-  const h = harness([{ status: 503 }, { status: 202, body: { verification_required: true } }]);
+  const h = harness([{ status: 503 }, { status: 202, body: { ok: true, verification_required: true } }]);
   h.context.setAuthMode('register');
   await h.context.doPasswordAuth();
   assert.equal(h.refreshed(), 0);
