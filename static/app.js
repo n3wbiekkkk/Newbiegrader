@@ -2570,13 +2570,14 @@ const POLL_MIN_MS = 600;
 const POLL_CAP_MS = 4000;
 const POLL_ACTIVE_CAP_MS = 1000;
 const POLL_MAX_MS = 4 * 60 * 1000;
+const POLL_READ_MS = 10000;
 const POLL_NET_RETRIES = 8;   // transient network blips: retry, don't drop the job id
 const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
 
 /* Poll one job until it is done/error. onTick sees every state so the caller
  * can keep the status area live. No cancel: the job keeps running server-side
  * either way, so the UI just waits (with a hard 4 minute cap). */
-async function pollJob(jid, onTick) {
+async function pollJob(jid, onTick, isCurrent = () => true) {
   const t0 = Date.now();
   let delay = POLL_MS;
   let previous = null;
@@ -2589,13 +2590,22 @@ async function pollJob(jid, onTick) {
     return err;
   };
   for (;;) {
-    if (Date.now() - t0 >= POLL_MAX_MS) throw timeout();
+    if (!isCurrent()) return null;
+    const budget = POLL_MAX_MS - (Date.now() - t0);
+    if (budget <= 0) throw timeout();
+    const signal = AbortSignal.timeout(Math.min(budget, POLL_READ_MS));
     let job;
     try {
-      job = await apiGet(`/api/jobs/${encodeURIComponent(jid)}`);
+      job = await apiGet(`/api/jobs/${encodeURIComponent(jid)}`, signal);
+      signal.throwIfAborted();
       netFails = 0;
     } catch (e) {
-      if (e && e.status !== undefined) throw e;   // HTTP error: contract unchanged
+      if (!isCurrent()) return null;
+      // Client errors (e.g. denied/missing job) still terminate immediately.
+      // A timed-out read or an unavailable server does not change the job.
+      if (e?.status !== undefined && !(e.status >= 500 && e.status < 600)) throw e;
+      const remaining = POLL_MAX_MS - (Date.now() - t0);
+      if (remaining <= 0) throw timeout();
       if (++netFails > POLL_NET_RETRIES) {
         const lost = new Error(
           "เครือข่ายขัดข้อง — งานยังตรวจอยู่เบื้องหลัง กลับมาดูผลได้ที่ History");
@@ -2603,10 +2613,12 @@ async function pollJob(jid, onTick) {
         lost.job_id = jid;
         throw lost;
       }
-      await sleep(Math.min(POLL_MAX_MS - (Date.now() - t0),
-        Math.min(POLL_CAP_MS, 1000 * 2 ** (netFails - 1))));
+      const backoff = Math.min(POLL_CAP_MS, 1000 * 2 ** (netFails - 1));
+      const retry = Number(e?.retryAfter);
+      await sleep(Math.min(remaining, Math.max(backoff, Number.isFinite(retry) ? retry * 1000 : 0)));
       continue;
     }
+    if (!isCurrent()) return null;
     if (onTick) onTick(job);
     if (job.status === "done" || job.status === "error") return job;
     const remaining = POLL_MAX_MS - (Date.now() - t0);
@@ -2653,7 +2665,7 @@ async function resumeJob(pid, jid) {
       if (onSubmitTab()) {
         setJudgeStatus(`${jobStateText(j) || "กำลังตรวจโค้ด"} — ${waitedText(t0)}`, true);
       }
-    });
+    }, current);
     if (!current()) return;
     if (done.status === "error") throw new Error(done.error || "ตรวจไม่สำเร็จ");
     state.jobResults[pid] = { result: done.result || {}, secs: null };
@@ -2738,7 +2750,7 @@ async function doSubmit() {
     const done = await pollJob(job.job_id, (j) => {
       if (!current()) return;
       setJudgeStatus(`${jobStateText(j) || "กำลังตรวจโค้ด"} — ${waitedText(t0)}`, true);
-    });
+    }, current);
     if (!current()) return;
     if (done.status === "error") {
       forgetJob(pid);
